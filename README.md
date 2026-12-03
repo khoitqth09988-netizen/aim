@@ -1,62 +1,68 @@
-# AimForge — Đấu trường offline
+# AimForge 2.0 — Đấu trường Huấn luyện Chiến thuật (Offline & Co-op)
 
-Game bắn súng góc nhìn thứ nhất với bot, chạy trong trình duyệt. Không cần đăng nhập; chế độ offline không cần kết nối máy chủ.
+Game bắn súng góc nhìn thứ nhất (FPS) 3D chạy trực tiếp trên trình duyệt với **Next.js 16 + React 19 + Three.js + WebSocket**. Không cần đăng nhập; chế độ Offline hoạt động hoàn toàn không cần máy chủ nhờ Service Worker.
 
-## Chạy game
+## Điểm mới trong phiên bản 2.0
+
+- **Kho 3 vũ khí chiến thuật (`Phím 1 / 2 / 3` hoặc cuộn chuột)**:
+  - **[1] AEGIS-IX (Súng trường xung kích)**: Bắn liên thanh ổn định, 30 viên/băng.
+  - **[2] HYDRA-12 (Shotgun chiến thuật)**: Bắn chùm 7 mảnh uy lực cao ở cự ly gần, 8 viên/băng.
+  - **[3] VORTEX-SR (Súng bắn tỉa / DMR)**: Sát thương cao, hỗ trợ ống ngắm quang học tầm xa khi giữ **Chuột phải (ADS)**, 10 viên/băng.
+- **Hệ thống Hitbox & Headshot**: Phân biệt chính xác vùng **Đầu (`×2` sát thương + hiệu ứng/âm thanh Headshot vàng)**, **Thân (`×1`)** và **Tay chân (`×0.75`)**.
+- **Vận động 3D & Tận dụng vật cản**: Bổ sung **Nhảy (`Space`)**, **Ngồi nấp (`Ctrl` / `C`)** giúp nấp kín sau các khối chắn thấp `1.5m`, và **Ngắm chuẩn ADS (`Chuột phải`)**.
+- **Chế độ Đợt tấn công (`Wave Survival`) & 3 chủng loại Bot AI**:
+  - *Striker* (cân bằng), *Rusher* (nhỏ, cơ động áp sát nhanh), và *Titan* (giáp hạng nặng xuất hiện từ Đợt 3+).
+  - AI tự động lách vòng qua vật cản (`cover steering`) thay vì kẹt tường; hạ mục tiêu có tỷ lệ rơi **Hộp cứu thương** và **Tiếp tế đạn/giáp**.
+- **Co-op Trực tuyến nâng cấp (tối đa 8 người/phòng)**:
+  - Hiển thị **nhãn tên + thanh máu 3D** trên đầu đồng đội, đồng bộ đường đạn của đồng đội & bot, đo **Ping (ms)** và bảng đội hình trực tiếp (`Tab`).
+  - Cơ chế **Bị gục (Downed) & Cứu đồng đội (`Phím E`)**, tự động hồi sinh đồng đội khi dọn sạch Đợt Wave, tạo phòng theo Độ khó / Chế độ riêng và **Sao chép Link mời nhanh (`?server=...&room=...`)**.
+- **Cài đặt cá nhân hóa, Radar & Cảm ứng Mobile**:
+  - Chỉnh **Độ nhạy chuột**, **Góc nhìn FOV (`60°–105°`)**, **Âm lượng**, **Kiểu & màu tâm ngắm**, **Chất lượng đồ họa (Cao / Tối ưu FPS máy yếu)**, bật/tắt **Radar chiến thuật** và lưu **Tên đặc vụ** tự động.
+  - Hỗ trợ bộ nút **Điều khiển cảm ứng ảo (Joystick + Vuốt ngắm)** cho điện thoại và máy tính bảng.
+
+## Chạy game ở máy cá nhân
 
 ```bash
 npm install
 npm run dev
 ```
 
-Mở địa chỉ được in trong terminal bằng trình duyệt trên máy tính có hỗ trợ WebGL. Để dùng bản production: `npm run build` rồi `npm start`. Trong bản production, sau lần tải đầu tiên khi có mạng, trình duyệt lưu game để có thể mở lại ngoại tuyến tại cùng địa chỉ (không hỗ trợ trong chế độ phát triển). Hãy giữ dữ liệu trang trong trình duyệt.
+Mở địa chỉ in trong terminal trên trình duyệt hỗ trợ WebGL. Bản production: `npm run build && npm start`.
 
 ## Điều khiển
 
-- **W A S D**: di chuyển; **Shift**: chạy nhanh.
-- **Chuột**: ngắm và nhấn/giữ chuột trái để bắn.
-- **R**: nạp đạn; **Esc**: tạm dừng và nhả chuột.
-- Nút mở rộng ở góc trên hoặc cạnh nút bắt đầu: bật/tắt toàn màn hình. Trình duyệt có thể yêu cầu thao tác người dùng để cho phép toàn màn hình và khóa chuột.
+| Phím / Thao tác | Chức năng |
+| --- | --- |
+| **W A S D** + **Shift** | Di chuyển & Chạy nhanh |
+| **Space** / **Ctrl (hoặc C)** | Nhảy / Ngồi nấp sau vật cản thấp |
+| **Chuột trái** / **Chuột phải** | Bắn / Ngắm chuẩn (ADS) |
+| **1 · 2 · 3** (hoặc cuộn chuột) | Đổi vũ khí (`AEGIS-IX`, `HYDRA-12`, `VORTEX-SR`) |
+| **R** / **Q** | Nạp đạn / Dùng bộ cứu thương (+35 HP) |
+| **E** / **Giữ Tab** | Cứu đồng đội đang gục (Co-op) / Xem bảng đội hình |
+| **Esc** | Tạm dừng và mở khóa chuột |
 
-Bot sẽ tấn công khi nhìn thấy bạn và xuất hiện trở lại sau khi bị hạ. Sinh lực về 0 sẽ kết thúc lượt chơi; chọn **Chơi lại** để bắt đầu lượt mới.
+## Máy chủ Co-op Online
 
-## Đăng lên GitHub Pages
-
-Bản tĩnh đã có sẵn ở `index.html`, thư mục `assets/`, `public/fonts/` và `sw.js` tại gốc repository. Đẩy các file này lên GitHub, sau đó vào **Settings → Pages → Build and deployment**, chọn **Deploy from a branch**, chọn nhánh chứa các file và thư mục **/(root)** rồi lưu. Đợi GitHub xuất bản và mở địa chỉ Pages hiển thị trong phần cài đặt. Các đường dẫn hoạt động cả khi Pages được đặt trong thư mục con của repository.
-
-Khi sửa mã nguồn, chạy `npm install` và `npm run build:pages`, rồi commit lại các file được tạo (`index.html`, `assets/`, `sw.js` và `.nojekyll`) cùng mã nguồn. Game có thể chạy ngoại tuyến sau lần truy cập đầu tiên khi kết nối mạng trên GitHub Pages; chế độ ngoại tuyến cần HTTPS (hoặc localhost) và trình duyệt cho phép service worker.
-
-## Tính năng mới
-
-- Chọn độ khó Dễ / Thường / Khó trước mỗi lượt; độ khó ảnh hưởng tốc độ, sát thương và nhịp bắn của bot.
-- Nhấn **Q** để dùng một trong ba bộ cứu thương (+35 sinh lực). Bot có hoạt ảnh di chuyển, nháy khi trúng đạn và ngã khi bị hạ; súng, nạp đạn và đường đạn cũng có hiệu ứng.
-- Bảng thành tích và lịch sử lưu tối đa 50 lượt gần đây trên thiết bị. Dữ liệu localStorage chỉ nằm trong trình duyệt và có thể mất khi xóa dữ liệu trang.
-- Với Next.js tự chạy (`npm run dev` hoặc `npm start`), bảng thành tích có thêm tab **Máy chủ**. Sau khi kết thúc lượt, mở **Thành tích** và chủ động gửi điểm với tên tùy chọn. Không cần tài khoản. API `GET/POST /api/scores` lưu tối đa 100 kết quả vào `.data/scores.json` trên máy chủ; cần một tiến trình Node có quyền ghi thư mục này. Đây là lưu trữ file đơn giản cho tự host, không phù hợp serverless, nhiều tiến trình hay lưu trữ tạm. Điểm gửi từ client không có xác minh chống gian lận.
-- GitHub Pages là hosting tĩnh nên **không tự chạy được API**. Bản Pages vẫn chơi offline; để chơi co-op hoặc xem điểm co-op cần kết nối tới máy chủ online riêng.
-
-
-## Co-op và máy chủ online
-
-Co-op là chế độ **hợp tác chống bot**, không phải PvP: tối đa 8 người trong cùng một phòng cùng nhìn thấy nhau và chiến đấu với cùng một nhóm bot. Mỗi người có sinh lực và thành tích riêng. Máy chủ điều khiển bot, đạn, sát thương và lưu kết quả; tên chỉ là biệt danh, không phải tài khoản. Bot không dừng khi nhấn Esc trong trận online.
-
-Chạy máy chủ riêng bằng Node.js 22+:
+Chạy máy chủ WebSocket authoritative riêng bằng Node.js 22+:
 
 ```bash
 npm ci
 npm run server:online
 ```
 
-Mặc định máy chủ lắng nghe trên cổng `4000` ở mọi interface. Đặt `PORT` để đổi cổng, `DATA_DIR` để đổi thư mục lưu file `online-history.json`, và `ALLOWED_ORIGINS` (danh sách origin phân cách bằng dấu phẩy) để giới hạn các trang có thể kết nối. Mặc định cho phép mọi origin, phù hợp thử nghiệm nhưng nên giới hạn khi triển khai. Dữ liệu lưu bằng file cục bộ, tối đa 500 lượt; hãy sử dụng ổ đĩa bền vững và sao lưu. Không chạy nhiều bản máy chủ cùng ghi một thư mục.
+Mặc định máy chủ lắng nghe cổng `4000` (`0.0.0.0:4000`). Có thể cấu hình qua biến môi trường `PORT`, `DATA_DIR` (mặc định `.data`), và `ALLOWED_ORIGINS`. Khi triển khai thực tế với GitHub Pages (`https://`), hãy đặt reverse proxy TLS (`wss://`) phía trước máy chủ.
 
-1. Triển khai máy chủ Node trên dịch vụ hỗ trợ **WebSocket và lưu trữ bền vững**. Đặt reverse proxy HTTPS/TLS trước server và chuyển tiếp cả WebSocket upgrade đến `/multiplayer` lẫn các request HTTP tới `/api/online-scores` và `/health`.
-2. Trong game, chọn **PHÒNG ONLINE**, nhập địa chỉ công khai của máy chủ (`wss://...`), biệt danh và mã phòng, rồi kết nối. Người cùng phòng cần nhập cùng máy chủ và mã phòng.
-3. Sau khi kết nối, nhấn **BẮT ĐẦU HUẤN LUYỆN**. Khi bị hạ hoặc rời phòng, kết quả tự lưu trên máy chủ. Xem tab **CO-OP** trong **THÀNH TÍCH**, chọn xếp hạng hoặc lịch sử gần đây; bộ lọc theo tên chỉ tìm biệt danh và không xác thực danh tính.
+## Đăng lên GitHub Pages
 
-GitHub Pages chạy qua HTTPS nên trình duyệt chỉ cho kết nối đến máy chủ **WSS có chứng chỉ TLS hợp lệ**; GitHub Pages không thể tự chạy tiến trình Node/WebSocket. Khi phát triển trên HTTP tại máy của mình có thể dùng `ws://` tới máy chủ mà trình duyệt truy cập được. Đừng sử dụng địa chỉ `localhost` nếu người chơi khác đang dùng máy khác. Không nhập mật khẩu hay token vào trường địa chỉ này.
+Khi chỉnh sửa mã nguồn, cập nhật gói tĩnh bằng lệnh:
 
-Máy chủ này là bản co-op cơ bản, chưa có tài khoản, mã phòng bí mật, xác thực danh tính hay chống gian lận hoàn chỉnh; không dùng bảng điểm cho giải đấu hoặc dữ liệu nhạy cảm. Để trở lại chế độ offline, mở **PHÒNG ONLINE** trước trận và chọn **NGẮT KẾT NỐI / CHƠI OFFLINE**. Mất kết nối sẽ kết thúc lượt hiện tại.
+```bash
+npm run build:pages
+```
 
-## Kiểm thử
+Các file `index.html`, `assets/`, `sw.js` và `.nojekyll` tại gốc repository sẵn sàng xuất bản trực tiếp trên GitHub Pages và hỗ trợ chạy ngoại tuyến sau lần tải đầu tiên.
+
+## Kiểm thử & Chất lượng mã nguồn
 
 ```bash
 npm test
@@ -65,5 +71,3 @@ npm run lint
 npm run build
 npm run build:pages
 ```
-
-Kiểm thử server mở nhiều kết nối, kiểm tra đồng bộ phòng, bắn bot và lưu điểm. Kiểm thử thủ công với hai trình duyệt/máy khác nhau sau khi triển khai WSS để xác nhận cấu hình mạng, TLS và WebGL.

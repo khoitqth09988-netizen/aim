@@ -78,3 +78,63 @@ test('history survives a restart and CORS rejects unapproved origins', async () 
     assert.equal(scores.length,1); assert.equal(scores[0].result,'left');
   } finally { await new Promise(resolve=>app.server.close(resolve)); await rm(dataDir,{recursive:true,force:true}); }
 });
+
+test('supports DMR one-shot headshots, teammate tracer broadcasts, wave mode, and ping-pong', async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'aimforge-v2-'));
+  const app = createGameServer({ dataDir });
+  await app.ready;
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const port = app.server.address().port;
+  const ws = `ws://127.0.0.1:${port}/multiplayer`;
+  let a, b;
+  try {
+    a = new WebSocket(ws);
+    const aMsgs = [];
+    a.on('message', d => aMsgs.push(JSON.parse(d.toString())));
+    await once(a, 'open');
+    a.send(JSON.stringify({ type: 'join', room: 'WAVE1', name: 'Sniper', mode: 'waves', difficulty: 'hard' }));
+
+    b = await client(ws, 'WAVE1', 'Spotter');
+    await b.next(m => m.type === 'joined' && m.mode === 'waves');
+
+    // Ping-pong measurement
+    b.socket.send(JSON.stringify({ type: 'ping', t: 12345 }));
+    const pong = await b.next(m => m.type === 'pong');
+    assert.equal(pong.t, 12345);
+
+    // Switch Spotter to DMR and land a 1-shot ADS headshot on bot 5 (head center y = 2.08, eye y = 1.7 -> dy = +0.38)
+    const snap = await b.next(m => m.type === 'snapshot');
+    const bot = snap.bots[5];
+    const dx = bot.x - snap.self.x;
+    const dz = bot.z - snap.self.z;
+    b.socket.send(JSON.stringify({ type: 'weapon', weapon: 'dmr' }));
+    b.socket.send(
+      JSON.stringify({
+        type: 'shoot',
+        weapon: 'dmr',
+        ads: true,
+        yaw: Math.atan2(-dx, -dz),
+        pitch: Math.atan2(2.08 - 1.7, Math.hypot(dx, dz)),
+      }),
+    );
+
+    const hit = await b.next(m => m.type === 'hit');
+    assert.equal(hit.bot, 5);
+    assert.equal(hit.headshot, true);
+    assert.equal(hit.damage, 124);
+    assert.equal(hit.killed, true);
+
+    // Teammate A receives the broadcast tracer packet
+    const end = Date.now() + 2000;
+    while (Date.now() < end && !aMsgs.some(m => m.type === 'tracer')) await wait(20);
+    assert.equal(aMsgs.some(m => m.type === 'tracer'), true);
+  } finally {
+    a?.terminate();
+    b?.socket.terminate();
+    await wait(30);
+    await app.flush();
+    await new Promise(resolve => app.server.close(resolve));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
