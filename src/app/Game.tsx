@@ -5,6 +5,8 @@ import * as THREE from 'three';
 import {
   Activity,
   Award,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Crosshair,
   Expand,
@@ -13,17 +15,23 @@ import {
   Infinity as InfinityIcon,
   Keyboard,
   Layers,
+  Map as MapIcon,
   Maximize,
   MousePointer2,
   Sliders,
   Sparkles,
-  Sun,
   Trophy,
   Volume2,
   VolumeX,
   Zap,
 } from 'lucide-react';
-import Hud, { formatTime, type HudStats, type KillFeedEntry } from './Hud';
+import Hud, {
+  formatTime,
+  type HudStats,
+  type KillFeedEntry,
+  type TargetEnemyReadout,
+} from './Hud';
+import MapSelectorModal, { MapBlueprintSvg } from './MapSelectorModal';
 import ScorePanel from './ScorePanel';
 import SettingsPanel from './SettingsPanel';
 import TouchControls, { type TouchBridge } from './TouchControls';
@@ -46,25 +54,22 @@ import {
   type GameSettings,
 } from '@/lib/settings';
 import {
-  BOT_SPAWNS,
   CROUCH_EYE_HEIGHT,
   GRAVITY,
   JUMP_VELOCITY,
-  OFFLINE_RESPAWN_SPOTS,
   STAND_EYE_HEIGHT,
   collides,
   steerTowardTarget,
 } from '@/shared/arena';
 import {
-  ARENA_THEMES,
   BOT_SPECS,
   DIFFICULTY_TUNING,
   buildWaveRoster,
   pickEndlessBotKind,
-  type ArenaTheme,
   type BotKind,
   type PickupData,
 } from '@/shared/bots';
+import { ARENA_MAPS, MAP_ORDER, type MapId } from '@/shared/maps';
 import {
   WEAPONS,
   WEAPON_ORDER,
@@ -76,7 +81,6 @@ import {
 
 type Status = 'ready' | 'playing' | 'paused' | 'gameover';
 const TIME_ATTACK_SECONDS = 90;
-const THEME_CYCLE: readonly ArenaTheme[] = ['cyber', 'solar', 'cryo'];
 
 function createInitialHudStats(
   mode: GameMode = 'waves',
@@ -110,6 +114,7 @@ function createInitialHudStats(
     airborne: false,
     ads: false,
     fps: 60,
+    targetEnemy: null,
   };
 }
 
@@ -132,7 +137,8 @@ export default function Game() {
     selectWeapon: (w: WeaponId) => void;
     fullscreen: () => void;
     applyQuality: (q: GameSettings['quality']) => void;
-    applyTheme: (t: ArenaTheme) => void;
+    applyMap: (m: MapId) => void;
+    applyEnemyHighlight: (enabled: boolean) => void;
   } | null>(null);
 
   const soundRef = useRef<SoundEngine | null>(null);
@@ -155,6 +161,7 @@ export default function Game() {
   const [savedScores, setSavedScores] = useState<Score[]>([]);
   const [scoresOpen, setScoresOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mapsOpen, setMapsOpen] = useState(false);
   const [touchDismissed, setTouchDismissed] = useState(false);
 
   const [stats, setStats] = useState<HudStats>(() => createInitialHudStats('waves', 'rifle'));
@@ -192,12 +199,16 @@ export default function Game() {
   );
 
   const updateSettings = useCallback((next: GameSettings) => {
+    const prevMap = settingsRef.current.mapId;
     const clean = writeSettings(next);
     settingsRef.current = clean;
     setSettings(clean);
     soundRef.current?.setConfig(clean.volume, clean.muted);
     gameRef.current?.applyQuality(clean.quality);
-    gameRef.current?.applyTheme(clean.theme);
+    gameRef.current?.applyEnemyHighlight(clean.enemyHighlight);
+    if (clean.mapId !== prevMap) {
+      gameRef.current?.applyMap(clean.mapId);
+    }
   }, []);
 
   useEffect(() => {
@@ -206,7 +217,8 @@ export default function Game() {
     settingsRef.current = loadedSettings;
     soundRef.current?.setConfig(loadedSettings.volume, loadedSettings.muted);
     gameRef.current?.applyQuality(loadedSettings.quality);
-    gameRef.current?.applyTheme(loadedSettings.theme);
+    gameRef.current?.applyEnemyHighlight(loadedSettings.enemyHighlight);
+    gameRef.current?.applyMap(loadedSettings.mapId);
     queueMicrotask(() => {
       setSettings(loadedSettings);
       setSavedScores(loadedScores);
@@ -226,6 +238,7 @@ export default function Game() {
       maxStreak: result.maxStreak,
       wave: result.wave,
       mode: result.mode,
+      mapId: settingsRef.current.mapId,
       time: Math.round(result.time),
       difficulty: difficultyRef.current,
       date: new Date().toISOString(),
@@ -272,7 +285,8 @@ export default function Game() {
     sound.setConfig(settingsRef.current.volume, settingsRef.current.muted);
     soundRef.current = sound;
     world.applyQuality(settingsRef.current.quality);
-    world.applyTheme(settingsRef.current.theme);
+    world.setEnemyHighlight(settingsRef.current.enemyHighlight);
+    let currentMap = world.loadMap(settingsRef.current.mapId);
 
     const { renderer, camera, weaponRig, bots } = world;
 
@@ -299,6 +313,7 @@ export default function Game() {
     let fpsFrames = 0;
     let fpsWindow = 0;
     let currentFps = 60;
+    let currentTarget: TargetEnemyReadout | null = null;
     let frame = 0;
     let disposed = false;
 
@@ -311,6 +326,7 @@ export default function Game() {
     const keys = new Set<string>();
     const clock = new THREE.Clock();
     const raycaster = new THREE.Raycaster();
+    const centerNdc = new THREE.Vector2(0, 0);
     const direction = new THREE.Vector3();
 
     function publish() {
@@ -326,6 +342,7 @@ export default function Game() {
         airborne: playerFootY > 0.06,
         ads,
         fps: currentFps,
+        targetEnemy: currentTarget,
       });
     }
 
@@ -341,6 +358,7 @@ export default function Game() {
       data.reloading = false;
       reloadUntil = 0;
       world.setActiveWeaponModel(next);
+      world.syncAdsVisuals(ads, next, true);
       world.updateWeaponAmmoBar(data.ammo, WEAPONS[next].magazine);
       sound.playWeaponSwitch();
       publish();
@@ -367,6 +385,7 @@ export default function Game() {
     function initBotsForMode(mode: GameMode) {
       pickups = [];
       nextWaveAt = 0;
+      const mapSpawns = currentMap.botSpawns;
       if (mode === 'waves') {
         const rosterKinds = buildWaveRoster(1, 1);
         const active = rosterKinds.slice(0, 6);
@@ -376,7 +395,7 @@ export default function Game() {
         data.remaining = rosterKinds.length;
         bots.forEach((b, i) => {
           if (i < active.length) {
-            const p = BOT_SPAWNS[i % BOT_SPAWNS.length];
+            const p = mapSpawns[i % mapSpawns.length];
             world.configureBotKind(b, active[i]);
             b.group.position.set(p[0], 0, p[1]);
             b.health = b.maxHealth;
@@ -397,7 +416,7 @@ export default function Game() {
         data.remaining = 6;
         bots.forEach((b, i) => {
           if (i < 6) {
-            const p = BOT_SPAWNS[i];
+            const p = mapSpawns[i % mapSpawns.length];
             const kind: BotKind = mode === 'timeattack' && i === 5 ? 'rusher' : 'striker';
             world.configureBotKind(b, kind);
             b.group.position.set(p[0], 0, p[1]);
@@ -415,7 +434,18 @@ export default function Game() {
       }
     }
 
+    // Place showcase bots onto initial map
+    initBotsForMode(gameModeRef.current);
+
+    function applyMap(nextMapId: MapId) {
+      currentMap = world.loadMap(nextMapId);
+      if (state !== 'playing') {
+        initBotsForMode(gameModeRef.current);
+      }
+    }
+
     function reset() {
+      currentMap = world.loadMap(settingsRef.current.mapId);
       world.syncPickups([], 0);
       setKillFeed([]);
       setMissionCleared(false);
@@ -423,6 +453,7 @@ export default function Game() {
       const mode = gameModeRef.current;
       const weapon = startWeaponRef.current;
       data = createInitialHudStats(mode, weapon);
+      currentTarget = null;
       elapsed = 0;
       reloadStartedAt = 0;
       reloadUntil = 0;
@@ -435,7 +466,12 @@ export default function Game() {
       crouching = false;
       ads = false;
       weaponRig.visible = true;
-      camera.position.set(0, STAND_EYE_HEIGHT, 22);
+      world.syncAdsVisuals(false, weapon, true);
+      camera.position.set(
+        currentMap.playerSpawn[0],
+        STAND_EYE_HEIGHT,
+        currentMap.playerSpawn[1],
+      );
       yaw = 0;
       pitch = 0;
       camera.rotation.set(0, 0, 0);
@@ -452,14 +488,16 @@ export default function Game() {
       saveScore(data);
       mouseDown = false;
       ads = false;
+      currentTarget = null;
+      world.syncAdsVisuals(false, data.weapon, false);
       if (document.pointerLockElement) document.exitPointerLock();
       if (cleared) sound.playWaveClear();
       publish();
     }
 
     function enterPlayingDirect() {
-      weaponRig.visible = true;
       state = 'playing';
+      world.syncAdsVisuals(ads, data.weapon, true);
       setStatus('playing');
       setNotice('');
       clock.getDelta();
@@ -486,9 +524,11 @@ export default function Game() {
       if (state === 'gameover' || state === 'ready') {
         reset();
         if (gameModeRef.current === 'waves') {
-          showBanner('ĐỢT 01 — QUÉT SẠCH MỤC TIÊU SECTOR 07');
+          showBanner(`ĐỢT 01 — ${currentMap.name}`);
         } else if (gameModeRef.current === 'timeattack') {
-          showBanner('90 GIÂY BẮT ĐẦU — GIỮ CHUỖI COMBO ĐỂ NHÂN ĐIỂM!');
+          showBanner(`90 GIÂY BẮT ĐẦU · ${currentMap.code}`);
+        } else {
+          showBanner(`HUẤN LUYỆN TỰ DO · ${currentMap.name}`);
         }
       }
       requestLockOrTouch();
@@ -513,6 +553,7 @@ export default function Game() {
         setStatus('paused');
         mouseDown = false;
         ads = false;
+        world.syncAdsVisuals(false, data.weapon, true);
         keys.clear();
         touchBridgeRef.current.moveX = 0;
         touchBridgeRef.current.moveY = 0;
@@ -546,10 +587,10 @@ export default function Game() {
       data.ammos[data.weapon] = data.ammo;
       data.shots++;
       recoil = Math.min(
-        1.45,
-        recoil + (spec.id === 'shotgun' ? 1.25 : spec.id === 'dmr' ? 1.05 : 0.82),
+        1.35,
+        recoil + (spec.id === 'shotgun' ? 1.15 : spec.id === 'dmr' ? 0.95 : 0.75),
       );
-      world.triggerMuzzleFlash(spec.tracerColor);
+      world.triggerMuzzleFlash(spec.tracerColor, ads);
       world.spawnShellCasing();
       world.updateWeaponAmmoBar(data.ammo, spec.magazine);
       sound.playShot(spec.id);
@@ -557,9 +598,12 @@ export default function Game() {
       const shotYaw = yaw;
       const shotPitch = pitch;
       const rays = computePelletDirections(shotYaw, shotPitch, spec, ads, shotIndex++);
-      const muzzleWorld = weaponRig.localToWorld(new THREE.Vector3(0, 0.04, -1.0));
+      const muzzleOrigin =
+        ads && spec.id === 'dmr'
+          ? camera.localToWorld(new THREE.Vector3(0.08, -0.14, -0.5))
+          : weaponRig.localToWorld(new THREE.Vector3(0, 0.02, -1.0));
 
-      pitch = THREE.MathUtils.clamp(pitch + spec.recoilKick * (ads ? 0.62 : 1), -1.32, 1.32);
+      pitch = THREE.MathUtils.clamp(pitch + spec.recoilKick * (ads ? 0.55 : 1), -1.32, 1.32);
       camera.rotation.set(pitch, yaw, 0);
 
       let landedAny = false;
@@ -589,7 +633,7 @@ export default function Game() {
             ? validBotHit.point
             : obstacleHit?.point ?? raycaster.ray.at(spec.maxRange, new THREE.Vector3());
 
-        world.spawnTracer(muzzleWorld, end, spec.tracerColor);
+        world.spawnTracer(muzzleOrigin, end, spec.tracerColor);
 
         if (validBotHit && !blocked) {
           const botIdx = validBotHit.object.userData.botIndex as number;
@@ -619,7 +663,6 @@ export default function Game() {
             bot.deathAt = elapsed;
             data.kills++;
 
-            // Update Kill Streak & Score Multiplier
             if (elapsed - lastKillAt <= 4.5) {
               data.streak++;
             } else {
@@ -683,7 +726,7 @@ export default function Game() {
 
     function applyLookDelta(dx: number, dy: number) {
       if (state !== 'playing') return;
-      const sens = 0.0022 * settingsRef.current.sensitivity * (ads ? 0.6 : 1);
+      const sens = 0.0022 * settingsRef.current.sensitivity * (ads ? 0.58 : 1);
       yaw -= dx * sens;
       pitch = THREE.MathUtils.clamp(pitch - dy * sens, -1.32, 1.32);
       camera.rotation.set(pitch, yaw, 0);
@@ -697,6 +740,7 @@ export default function Game() {
         setStatus('paused');
         mouseDown = false;
         ads = false;
+        world.syncAdsVisuals(false, data.weapon, true);
         keys.clear();
       }
     }
@@ -714,6 +758,7 @@ export default function Game() {
         shoot(elapsed);
       } else if (e.button === 2) {
         ads = true;
+        world.syncAdsVisuals(true, data.weapon, true);
         publish();
       }
     }
@@ -724,6 +769,7 @@ export default function Game() {
         triggerReleased = true;
       } else if (e.button === 2) {
         ads = false;
+        world.syncAdsVisuals(false, data.weapon, state === 'playing');
         publish();
       }
     }
@@ -785,6 +831,7 @@ export default function Game() {
       keys.clear();
       mouseDown = false;
       ads = false;
+      world.syncAdsVisuals(false, data.weapon, state === 'playing');
     }
 
     function onResize() {
@@ -831,6 +878,7 @@ export default function Game() {
       },
       toggleAds: () => {
         ads = !ads;
+        world.syncAdsVisuals(ads, data.weapon, state === 'playing');
         publish();
       },
       setFire: down => {
@@ -842,7 +890,8 @@ export default function Game() {
       selectWeapon,
       fullscreen: fullscreenToggle,
       applyQuality: q => world.applyQuality(q),
-      applyTheme: t => world.applyTheme(t),
+      applyMap,
+      applyEnemyHighlight: enabled => world.setEnemyHighlight(enabled),
     };
 
     function animate() {
@@ -851,7 +900,6 @@ export default function Game() {
       const rawDt = clock.getDelta();
       const dt = Math.min(rawDt, 0.05);
 
-      // FPS telemetry sampling
       fpsFrames++;
       fpsWindow += rawDt;
       if (fpsWindow >= 0.5) {
@@ -871,7 +919,6 @@ export default function Game() {
           data.streak = 0;
         }
 
-        // 90-Second Time Attack timer check
         if (data.mode === 'timeattack') {
           data.timeLeft = Math.max(0, TIME_ATTACK_SECONDS - elapsed);
           if (data.timeLeft <= 0) {
@@ -881,7 +928,6 @@ export default function Game() {
           }
         }
 
-        // Weapon reload completion
         if (data.reloading && elapsed >= reloadUntil) {
           const spec = WEAPONS[data.weapon];
           data.ammo = spec.magazine;
@@ -909,15 +955,15 @@ export default function Game() {
         }
         camera.position.y = eyeHeight + playerFootY;
 
-        // Smooth FOV & ADS zoom
+        // Smooth FOV & ADS optical zoom
         const activeSpec = WEAPONS[data.weapon];
         const targetFov = settingsRef.current.fov * (ads ? activeSpec.adsZoom : 1);
         if (Math.abs(camera.fov - targetFov) > 0.05) {
-          camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(1, dt * 14));
+          camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(1, dt * 15));
           camera.updateProjectionMatrix();
         }
 
-        // Horizontal movement
+        // Horizontal movement against active map's coverBlocks & halfSize
         const keyFwd =
           Number(keys.has('KeyW') || keys.has('ArrowUp')) -
           Number(keys.has('KeyS') || keys.has('ArrowDown'));
@@ -931,17 +977,33 @@ export default function Game() {
         const normStrafe = mag > 1 ? rawStrafe / mag : rawStrafe;
 
         const sprinting = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && !crouching && !ads;
-        const baseSpeed = crouching ? 3.1 : ads ? 3.6 : sprinting ? 8.1 : 5.4;
+        const baseSpeed = crouching ? 3.1 : ads ? 3.7 : sprinting ? 8.1 : 5.4;
 
         const dx = (normStrafe * Math.cos(yaw) - normFwd * Math.sin(yaw)) * baseSpeed * dt;
         const dz = (-normFwd * Math.cos(yaw) - normStrafe * Math.sin(yaw)) * baseSpeed * dt;
 
         let movedDist = 0;
-        if (!collides(camera.position.x + dx, camera.position.z)) {
+        if (
+          !collides(
+            camera.position.x + dx,
+            camera.position.z,
+            0.45,
+            currentMap.coverBlocks,
+            currentMap.halfSize,
+          )
+        ) {
           camera.position.x += dx;
           movedDist += Math.abs(dx);
         }
-        if (!collides(camera.position.x, camera.position.z + dz)) {
+        if (
+          !collides(
+            camera.position.x,
+            camera.position.z + dz,
+            0.45,
+            currentMap.coverBlocks,
+            currentMap.halfSize,
+          )
+        ) {
           camera.position.z += dz;
           movedDist += Math.abs(dz);
         }
@@ -955,35 +1017,38 @@ export default function Game() {
           }
         }
 
-        // Weapon viewmodel bob, ADS sight alignment & recoil
-        recoil = Math.max(0, recoil - dt * 6.8);
-        const targetRigX = ads ? 0.0 : 0.38;
-        const targetRigY =
-          (ads ? -0.225 : -0.39) -
-          recoil * 0.058 +
-          (mag > 0.1 && playerFootY <= 0.02
-            ? Math.sin(elapsed * (sprinting ? 13 : 9.5)) * (ads ? 0.004 : 0.012)
-            : 0) -
-          (data.reloading ? 0.15 : 0);
-        const targetRigZ = (ads ? -0.58 : -0.78) + recoil * 0.1;
+        // Precision ADS Sight Alignment: open hollow window centered at (0, -0.242),
+        // damped vertical recoil in ADS so gun body NEVER blocks sightline!
+        recoil = Math.max(0, recoil - dt * 7.2);
+        world.syncAdsVisuals(ads, data.weapon, true);
 
-        weaponRig.position.x = THREE.MathUtils.lerp(weaponRig.position.x, targetRigX, dt * 15);
-        weaponRig.position.y = THREE.MathUtils.lerp(weaponRig.position.y, targetRigY, dt * 16);
-        weaponRig.position.z = THREE.MathUtils.lerp(weaponRig.position.z, targetRigZ, dt * 16);
+        const targetRigX = ads ? 0.0 : 0.36;
+        const targetRigY =
+          (ads ? -0.242 : -0.38) -
+          recoil * (ads ? 0.014 : 0.052) +
+          (mag > 0.1 && playerFootY <= 0.02
+            ? Math.sin(elapsed * (sprinting ? 13 : 9.5)) * (ads ? 0.0025 : 0.011)
+            : 0) -
+          (data.reloading ? 0.16 : 0);
+        const targetRigZ = (ads ? -0.47 : -0.76) + recoil * (ads ? 0.045 : 0.095);
+
+        weaponRig.position.x = THREE.MathUtils.lerp(weaponRig.position.x, targetRigX, dt * 16);
+        weaponRig.position.y = THREE.MathUtils.lerp(weaponRig.position.y, targetRigY, dt * 17);
+        weaponRig.position.z = THREE.MathUtils.lerp(weaponRig.position.z, targetRigZ, dt * 17);
         weaponRig.rotation.y = THREE.MathUtils.lerp(
           weaponRig.rotation.y,
-          ads ? 0 : -0.06,
-          dt * 14,
+          ads ? 0 : -0.05,
+          dt * 15,
         );
         weaponRig.rotation.z = THREE.MathUtils.lerp(
           weaponRig.rotation.z,
-          data.reloading ? -0.44 : normStrafe * -0.035 - (ads ? 0 : 0.02),
-          dt * 7,
+          data.reloading ? -0.44 : normStrafe * (ads ? -0.008 : -0.032) - (ads ? 0 : 0.02),
+          dt * 8,
         );
         weaponRig.rotation.x = THREE.MathUtils.lerp(
           weaponRig.rotation.x,
-          data.reloading ? -0.26 : -0.02 + recoil * 0.08,
-          dt * 7,
+          data.reloading ? -0.26 : ads ? recoil * 0.01 : -0.02 + recoil * 0.075,
+          dt * 8,
         );
 
         // Supply Pickup collection
@@ -1039,10 +1104,10 @@ export default function Game() {
               const active = nextRoster.slice(0, 6);
               waveQueue = nextRoster.slice(6);
               data.remaining = nextRoster.length;
+              const respawns = currentMap.respawnSpots;
               bots.forEach((b, idx) => {
                 if (idx < active.length) {
-                  const spot =
-                    OFFLINE_RESPAWN_SPOTS[(idx + data.wave) % OFFLINE_RESPAWN_SPOTS.length];
+                  const spot = respawns[(idx + data.wave) % respawns.length];
                   world.configureBotKind(b, active[idx]);
                   b.group.position.set(spot[0], 0, spot[1]);
                   b.health = b.maxHealth;
@@ -1064,6 +1129,7 @@ export default function Game() {
         }
 
         const diff = DIFFICULTY_TUNING[difficultyRef.current];
+        const respawns = currentMap.respawnSpots;
 
         bots.forEach((bot, i) => {
           if (state !== 'playing') return;
@@ -1083,8 +1149,7 @@ export default function Game() {
               } else {
                 nextKind = pickEndlessBotKind(spawnCounter++);
               }
-              const spot =
-                OFFLINE_RESPAWN_SPOTS[(i + spawnCounter) % OFFLINE_RESPAWN_SPOTS.length];
+              const spot = respawns[(i + spawnCounter) % respawns.length];
               world.configureBotKind(bot, nextKind);
               bot.group.position.set(spot[0], 0, spot[1]);
               bot.health = bot.maxHealth;
@@ -1099,8 +1164,14 @@ export default function Game() {
           const botSpec = BOT_SPECS[bot.kind];
           bot.hitFlash = Math.max(0, bot.hitFlash - dt);
           (bot.body.material as THREE.MeshStandardMaterial).emissive.set(
-            bot.hitFlash > 0 ? '#ff6644' : '#000000',
+            bot.hitFlash > 0
+              ? '#ff6644'
+              : settingsRef.current.enemyHighlight
+                ? botSpec.glowColor
+                : '#000000',
           );
+          (bot.body.material as THREE.MeshStandardMaterial).emissiveIntensity =
+            bot.hitFlash > 0 ? 1.1 : settingsRef.current.enemyHighlight ? 0.16 : 0;
 
           direction.set(
             camera.position.x - bot.group.position.x,
@@ -1124,16 +1195,46 @@ export default function Game() {
               camera.position.z,
               0.6,
               i % 2 === 0 ? 1 : -1,
+              currentMap.coverBlocks,
+              currentMap.halfSize,
             );
             const step = bot.speed * diff.speedMult * dt;
             const nx = bot.group.position.x + vx * step;
             const nz = bot.group.position.z + vz * step;
-            if (!collides(nx, bot.group.position.z, 0.6)) bot.group.position.x = nx;
-            if (!collides(bot.group.position.x, nz, 0.6)) bot.group.position.z = nz;
+            if (
+              !collides(
+                nx,
+                bot.group.position.z,
+                0.6,
+                currentMap.coverBlocks,
+                currentMap.halfSize,
+              )
+            ) {
+              bot.group.position.x = nx;
+            }
+            if (
+              !collides(
+                bot.group.position.x,
+                nz,
+                0.6,
+                currentMap.coverBlocks,
+                currentMap.halfSize,
+              )
+            ) {
+              bot.group.position.z = nz;
+            }
           } else {
             const strafeX =
               bot.group.position.x + Math.cos(elapsed * 1.5 + bot.phase) * dt * 0.48;
-            if (!collides(strafeX, bot.group.position.z, 0.6)) {
+            if (
+              !collides(
+                strafeX,
+                bot.group.position.z,
+                0.6,
+                currentMap.coverBlocks,
+                currentMap.halfSize,
+              )
+            ) {
               bot.group.position.x = strafeX;
             }
           }
@@ -1159,7 +1260,6 @@ export default function Game() {
               const dmg = Math.max(1, Math.round(botSpec.damage * diff.damageMult));
               data.health = Math.max(0, data.health - dmg);
 
-              // Compute directional damage bearing relative to player's view yaw
               const worldBearing = Math.atan2(
                 bot.group.position.x - camera.position.x,
                 -(bot.group.position.z - camera.position.z),
@@ -1175,7 +1275,7 @@ export default function Game() {
           }
         });
 
-        // Update 2D Tactical Radar
+        // Update 2D Tactical Radar with active map layout
         if (settingsRef.current.showMinimap && radarCanvasRef.current) {
           const activeBots = bots
             .filter(b => !b.dead && b.group.visible)
@@ -1187,25 +1287,60 @@ export default function Game() {
             yaw,
             activeBots,
             pickups,
-            ARENA_THEMES[settingsRef.current.theme].accentColor,
+            currentMap.accentColor,
             elapsed,
+            currentMap.coverBlocks,
+            currentMap.halfSize,
           );
         }
 
-        if (elapsed - lastUi > 0.14) {
+        if (elapsed - lastUi > 0.1) {
           lastUi = elapsed;
+          // Detect enemy directly under center crosshair for instant HUD Target Lock & HP bar
+          raycaster.setFromCamera(centerNdc, camera);
+          raycaster.far = 75;
+          const bHits = raycaster.intersectObjects(world.botHitboxMeshes, false);
+          const firstBotHit = bHits.find(h => {
+            const b = bots[h.object.userData.botIndex as number];
+            return b && !b.dead && b.group.visible;
+          });
+          let targetedBotIndex = -1;
+          if (firstBotHit) {
+            const obs = raycaster.intersectObjects(world.obstacleMeshes, false)[0];
+            if (!obs || obs.distance > firstBotHit.distance - 0.05) {
+              const idx = firstBotHit.object.userData.botIndex as number;
+              const b = bots[idx];
+              const bSpec = BOT_SPECS[b.kind];
+              targetedBotIndex = idx;
+              currentTarget = {
+                label: bSpec.label,
+                hpPercent: Math.max(1, Math.round((b.health / b.maxHealth) * 100)),
+                distanceMeters: Math.max(1, Math.round(firstBotHit.distance)),
+                color: bSpec.glowColor,
+              };
+            } else {
+              currentTarget = null;
+            }
+          } else {
+            currentTarget = null;
+          }
+          bots.forEach((b, idx) => {
+            if (!b.dead && b.group.visible) {
+              world.updateBotHealthBar(b, idx === targetedBotIndex);
+            }
+          });
           publish();
         }
       } else if (state === 'ready') {
-        // Cinematic slow orbital showcase in Lobby
         weaponRig.visible = false;
         const orbitAngle = nowSec * 0.12;
+        const orbitRadius = Math.min(22, currentMap.halfSize * 0.72);
         camera.position.set(
-          Math.sin(orbitAngle) * 19.5,
-          6.8 + Math.sin(nowSec * 0.35) * 0.6,
-          Math.cos(orbitAngle) * 19.5,
+          Math.sin(orbitAngle) * orbitRadius,
+          7.2 + Math.sin(nowSec * 0.35) * 0.6,
+          Math.cos(orbitAngle) * orbitRadius,
         );
-        camera.lookAt(0, 1.4, -2);
+        camera.lookAt(0, 1.6, -2);
       }
 
       world.renderFrame();
@@ -1244,12 +1379,14 @@ export default function Game() {
     }
   }, []);
 
-  function cycleTheme() {
-    const nextIdx = (THEME_CYCLE.indexOf(settings.theme) + 1) % THEME_CYCLE.length;
-    updateSettings({ ...settings, theme: THEME_CYCLE[nextIdx] });
+  function stepMap(delta: number) {
+    if (status === 'playing' || status === 'paused') return;
+    const idx = MAP_ORDER.indexOf(settings.mapId);
+    const nextIdx = (idx + delta + MAP_ORDER.length) % MAP_ORDER.length;
+    updateSettings({ ...settings, mapId: MAP_ORDER[nextIdx] });
   }
 
-  const activeTheme = ARENA_THEMES[settings.theme];
+  const activeMap = ARENA_MAPS[settings.mapId] ?? ARENA_MAPS.sector07;
   const inspectedWeapon = WEAPONS[startWeapon];
   const accuracy = stats.shots ? Math.round((stats.hits / stats.shots) * 100) : 0;
   const earnedXp = useMemo(
@@ -1266,7 +1403,7 @@ export default function Game() {
   return (
     <main
       className="app-shell"
-      style={{ '--theme-accent': activeTheme.accentColor } as React.CSSProperties}
+      style={{ '--theme-accent': activeMap.accentColor } as React.CSSProperties}
     >
       <div className="game-canvas" ref={mountRef} />
       <div className={`vignette ${status === 'playing' ? 'in-game' : ''}`} />
@@ -1281,9 +1418,9 @@ export default function Game() {
           <div>
             <div className="brand-name">
               AIM<span>FORGE</span>
-              <i>3.0</i>
+              <i>4.0</i>
             </div>
-            <div className="brand-sub">OFFLINE TACTICAL ARENA · HDR ENGINE</div>
+            <div className="brand-sub">11 MAPS OFFLINE · ULTRA HDR ENGINE</div>
           </div>
         </div>
 
@@ -1291,10 +1428,11 @@ export default function Game() {
           <button
             type="button"
             className="theme-pill-btn"
-            onClick={cycleTheme}
-            title="Đổi bối cảnh ánh sáng 3D"
+            disabled={status === 'playing' || status === 'paused'}
+            onClick={() => setMapsOpen(true)}
+            title="Mở danh sách 11 Bản đồ chiến đấu"
           >
-            <Sun size={13} /> {activeTheme.label}
+            <MapIcon size={13} /> #{String(activeMap.index).padStart(2, '0')} · {activeMap.name}
           </button>
           <span className="top-divider" />
           <span className="quality-tag">
@@ -1314,7 +1452,7 @@ export default function Game() {
           >
             {settings.muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
           </button>
-          <button title="Đồ hoạ & Điều khiển" onClick={() => setSettingsOpen(true)}>
+          <button title="Đồ hoạ, Bản đồ & Điều khiển" onClick={() => setSettingsOpen(true)}>
             <Sliders size={17} />
           </button>
           <button
@@ -1344,6 +1482,7 @@ export default function Game() {
           <Hud
             stats={stats}
             settings={settings}
+            mapCode={activeMap.code}
             hitState={hitState}
             hurtAngleDeg={hurtAngleDeg}
             banner={banner}
@@ -1373,7 +1512,7 @@ export default function Game() {
       {status !== 'playing' && (
         <div className="command-overlay">
           <div className="command-grid">
-            {/* Left Column: Mission Control & Launch */}
+            {/* Left Column: Mission Control, Map Selector & Launch */}
             <div className="mission-deck">
               <div className="eyebrow">
                 <span className="eyebrow-line" />
@@ -1383,7 +1522,7 @@ export default function Game() {
                     : 'BÁO CÁO SAU TRẬN ĐẤU'
                   : status === 'paused'
                     ? 'TẠM DỪNG MÔ PHỎNG'
-                    : 'ĐẤU TRƯỜNG HUẤN LUYỆN NGOẠI TUYẾN'}
+                    : '11 ĐẤU TRƯỜNG 3D · 10 BẢN ĐỒ MỚI'}
               </div>
 
               <h1>
@@ -1416,13 +1555,47 @@ export default function Game() {
                 )}
               </h1>
 
-              <p className="deck-lead">
-                {status === 'gameover'
-                  ? `Bạn ghi được ${stats.points.toLocaleString('vi-VN')} điểm với ${stats.kills} mục tiêu bị hạ (${stats.headshots} Headshot) trong ${formatTime(stats.time)}.`
-                  : status === 'paused'
-                    ? 'Trận đấu ngoại tuyến đang được giữ nguyên trạng thái. Chỉnh đồ hoạ, độ nhạy chuột hoặc quay lại chiến đấu ngay.'
-                    : 'Trải nghiệm bắn súng chiến thuật 3D tốc độ cao hoàn toàn ngoại tuyến — không độ trễ, không cần máy chủ, lưu trữ quân hàm trực tiếp trên thiết bị.'}
-              </p>
+              {/* Interactive Lobby Map Selector Strip */}
+              <div className="lobby-map-selector">
+                <MapBlueprintSvg spec={activeMap} size={52} />
+                <div className="lms-info">
+                  <div className="lms-top">
+                    <span>
+                      MAP #{String(activeMap.index).padStart(2, '0')}/11 · {activeMap.combatTag}
+                    </span>
+                    {activeMap.isNew && <em>MỚI</em>}
+                  </div>
+                  <b>{activeMap.name}</b>
+                </div>
+                <div className="lms-actions">
+                  <button
+                    type="button"
+                    disabled={status === 'paused'}
+                    onClick={() => stepMap(-1)}
+                    title="Bản đồ trước"
+                    aria-label="Bản đồ trước"
+                  >
+                    <ChevronLeft size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={status === 'paused'}
+                    onClick={() => stepMap(1)}
+                    title="Bản đồ tiếp theo"
+                    aria-label="Bản đồ tiếp theo"
+                  >
+                    <ChevronRight size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    className="lms-all-btn"
+                    disabled={status === 'paused'}
+                    onClick={() => setMapsOpen(true)}
+                  >
+                    11 MAP
+                  </button>
+                </div>
+              </div>
 
               {/* 3 Offline Game Modes */}
               <div className="mode-cards-grid">
@@ -1514,11 +1687,20 @@ export default function Game() {
                     type="button"
                     className="square-btn wide"
                     onClick={() => gameRef.current?.returnToLobby()}
-                    title="Về sảnh chính đổi chế độ"
+                    title="Về sảnh chính đổi bản đồ hoặc chế độ"
                   >
-                    ĐỔI CHẾ ĐỘ
+                    ĐỔI MAP / CHẾ ĐỘ
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="square-btn"
+                  disabled={status === 'paused'}
+                  onClick={() => setMapsOpen(true)}
+                  title="Chọn trong 11 Bản đồ"
+                >
+                  <MapIcon size={18} />
+                </button>
                 <button
                   type="button"
                   className="square-btn"
@@ -1539,7 +1721,7 @@ export default function Game() {
 
               <div className="deck-links">
                 <span className="offline-ready">
-                  <i /> CHẾ ĐỘ OFFLINE 100% · SẴN SÀNG KHÔNG CẦN MẠNG
+                  <i /> 100% OFFLINE · KÍNH NGẮM QUANG HỌC SẮC NÉT
                 </span>
                 <button type="button" className="text-link-btn" onClick={() => setScoresOpen(true)}>
                   <Trophy size={14} /> HỒ SƠ &amp; KỶ LỤC ({savedScores.length}) ↗
@@ -1559,7 +1741,7 @@ export default function Game() {
               {status === 'gameover' ? (
                 <div className="debrief-card">
                   <div className="intel-head">
-                    <span>TỔNG KẾT NHIỆM VỤ</span>
+                    <span>TỔNG KẾT · {activeMap.code}</span>
                     {newRecord && (
                       <em className="record-badge">
                         <Sparkles size={12} /> KỶ LỤC MỚI!
@@ -1567,7 +1749,7 @@ export default function Game() {
                     )}
                   </div>
                   <div className="debrief-score">
-                    <small>TỔNG ĐIỂM ĐẠT ĐƯỢC</small>
+                    <small>TỔNG ĐIỂM ĐẠT ĐƯỢC ({formatTime(stats.time)})</small>
                     <strong>{stats.points.toLocaleString('vi-VN')}</strong>
                   </div>
                   <div className="debrief-grid">
@@ -1603,7 +1785,7 @@ export default function Game() {
               ) : (
                 <div className="arsenal-card">
                   <div className="intel-head">
-                    <span>KHO VŨ KHÍ XUẤT KÍCH</span>
+                    <span>KHO VŨ KHÍ QUANG HỌC</span>
                     <small>PHÍM 1 · 2 · 3 TRONG TRẬN</small>
                   </div>
 
@@ -1657,16 +1839,16 @@ export default function Game() {
                   </div>
 
                   <div className="threat-intel">
-                    <small>PHÂN LOẠI MỤC TIÊU AI</small>
+                    <small>MỤC TIÊU VIỀN PHÁT QUANG ĐỘ TƯƠNG PHẢN CAO</small>
                     <div className="threat-chips">
                       <span>
-                        <i style={{ background: '#ff7b47' }} /> STRIKER · 100 HP
+                        <i style={{ background: '#ff6b35' }} /> STRIKER · 100 HP
                       </span>
                       <span>
-                        <i style={{ background: '#ffdd4a' }} /> RUSHER · CƠ ĐỘNG
+                        <i style={{ background: '#ffe03d' }} /> RUSHER · CƠ ĐỘNG
                       </span>
                       <span>
-                        <i style={{ background: '#ff3b7f' }} /> TITAN · 240 HP
+                        <i style={{ background: '#ff2e7e' }} /> TITAN · 240 HP
                       </span>
                     </div>
                   </div>
@@ -1675,6 +1857,14 @@ export default function Game() {
             </aside>
           </div>
         </div>
+      )}
+
+      {mapsOpen && (
+        <MapSelectorModal
+          selectedMapId={settings.mapId}
+          onSelectMap={mapId => updateSettings({ ...settings, mapId })}
+          onClose={() => setMapsOpen(false)}
+        />
       )}
 
       {scoresOpen && (
@@ -1705,7 +1895,7 @@ export default function Game() {
             <MousePointer2 size={15} />
             <span>
               <b>CHUỘT TRÁI / PHẢI</b>
-              <small>BẮN &amp; NGẮM ADS</small>
+              <small>BẮN &amp; KÍNH NGẮM RÕ NÉT</small>
             </span>
           </div>
           <div>
@@ -1728,7 +1918,7 @@ export default function Game() {
           <span>ÂM THANH 3D TỔNG HỢP</span>
           <i />
           <b>
-            <Flame size={13} /> <Zap size={13} /> AIMFORGE 3.0 OFFLINE
+            <Flame size={13} /> <Zap size={13} /> AIMFORGE 4.0 · 11 MAPS
           </b>
         </div>
       </footer>

@@ -10,6 +10,7 @@ import {
   type GameMode,
   type Score,
 } from '@/lib/scores';
+import { ARENA_MAPS } from '@/shared/maps';
 
 const diffLabels = { easy: 'DỄ', normal: 'THƯỜNG', hard: 'KHÓ' };
 const modeLabels: Record<GameMode, string> = {
@@ -182,7 +183,8 @@ export default function ScorePanel({
               const acc = score.shots ? Math.round((score.hits / score.shots) * 100) : 0;
               const hs = score.headshots ?? 0;
               const pts = score.points ?? score.kills * 100;
-              const modeText = `${modeLabels[score.mode || 'waves']} · ${diffLabels[score.difficulty]}${
+              const mapCode = score.mapId ? ARENA_MAPS[score.mapId]?.code : 'SECTOR-07';
+              const modeText = `${mapCode} · ${modeLabels[score.mode || 'waves']} · ${diffLabels[score.difficulty]}${
                 (score.mode || 'waves') === 'waves' && score.wave ? ` · W${score.wave}` : ''
               }`;
               return (
