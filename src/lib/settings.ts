@@ -1,5 +1,7 @@
+import { isArenaTheme, type ArenaTheme } from '../shared/bots.ts';
+
 export type CrosshairStyle = 'cross' | 'dot' | 'circle';
-export type GraphicsQuality = 'high' | 'low';
+export type GraphicsQuality = 'ultra' | 'high' | 'low';
 
 export type GameSettings = {
   agentName: string;
@@ -10,29 +12,35 @@ export type GameSettings = {
   crosshairStyle: CrosshairStyle;
   crosshairColor: string;
   quality: GraphicsQuality;
+  theme: ArenaTheme;
   showMinimap: boolean;
+  showDamageNumbers: boolean;
+  showFps: boolean;
   touchControls: boolean;
 };
 
-export const SETTINGS_KEY = 'aimforge-settings-v1';
+export const SETTINGS_KEY = 'aimforge-settings-v2';
 
 export const CROSSHAIR_COLORS: readonly { value: string; label: string }[] = [
-  { value: '#ddffdf', label: 'XANH BẠC HÀ' },
-  { value: '#63f5ff', label: 'XANH CYAN' },
-  { value: '#ffe46b', label: 'VÀNG QUANG HỌC' },
-  { value: '#ff7b9c', label: 'HỒNG LASER' },
+  { value: '#b9f8d5', label: 'NGỌC LỤC' },
+  { value: '#56dcff', label: 'XANH QUANG HỌC' },
+  { value: '#ffe066', label: 'VÀNG TÂM ĐIỂM' },
+  { value: '#ff6b9d', label: 'HỒNG LASER' },
 ];
 
 export const DEFAULT_SETTINGS: GameSettings = {
-  agentName: 'ĐẶC VỤ',
+  agentName: 'ĐẶC VỤ 01',
   sensitivity: 1.0,
-  fov: 72,
-  volume: 0.75,
+  fov: 74,
+  volume: 0.78,
   muted: false,
   crosshairStyle: 'cross',
-  crosshairColor: '#ddffdf',
-  quality: 'high',
+  crosshairColor: '#b9f8d5',
+  quality: 'ultra',
+  theme: 'cyber',
   showMinimap: true,
+  showDamageNumbers: true,
+  showFps: true,
   touchControls: false,
 };
 
@@ -46,11 +54,16 @@ export function sanitizeSettings(raw: unknown): GameSettings {
   const input = raw as Record<string, unknown>;
   const name = typeof input.agentName === 'string' ? input.agentName.trim().slice(0, 16) : '';
   const style: CrosshairStyle =
-    input.crosshairStyle === 'dot' || input.crosshairStyle === 'circle' || input.crosshairStyle === 'cross'
+    input.crosshairStyle === 'dot' ||
+    input.crosshairStyle === 'circle' ||
+    input.crosshairStyle === 'cross'
       ? input.crosshairStyle
       : DEFAULT_SETTINGS.crosshairStyle;
   const quality: GraphicsQuality =
-    input.quality === 'low' || input.quality === 'high' ? input.quality : DEFAULT_SETTINGS.quality;
+    input.quality === 'low' || input.quality === 'high' || input.quality === 'ultra'
+      ? input.quality
+      : DEFAULT_SETTINGS.quality;
+  const theme: ArenaTheme = isArenaTheme(input.theme) ? input.theme : DEFAULT_SETTINGS.theme;
   const color =
     typeof input.crosshairColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(input.crosshairColor)
       ? input.crosshairColor
@@ -58,22 +71,32 @@ export function sanitizeSettings(raw: unknown): GameSettings {
 
   return {
     agentName: name || DEFAULT_SETTINGS.agentName,
-    sensitivity: Number(clampNum(input.sensitivity, 0.25, 3.0, DEFAULT_SETTINGS.sensitivity).toFixed(2)),
+    sensitivity: Number(
+      clampNum(input.sensitivity, 0.25, 3.0, DEFAULT_SETTINGS.sensitivity).toFixed(2),
+    ),
     fov: Math.round(clampNum(input.fov, 60, 105, DEFAULT_SETTINGS.fov)),
     volume: Number(clampNum(input.volume, 0, 1, DEFAULT_SETTINGS.volume).toFixed(2)),
     muted: Boolean(input.muted),
     crosshairStyle: style,
     crosshairColor: color,
     quality,
+    theme,
     showMinimap: typeof input.showMinimap === 'boolean' ? input.showMinimap : DEFAULT_SETTINGS.showMinimap,
-    touchControls: typeof input.touchControls === 'boolean' ? input.touchControls : DEFAULT_SETTINGS.touchControls,
+    showDamageNumbers:
+      typeof input.showDamageNumbers === 'boolean'
+        ? input.showDamageNumbers
+        : DEFAULT_SETTINGS.showDamageNumbers,
+    showFps: typeof input.showFps === 'boolean' ? input.showFps : DEFAULT_SETTINGS.showFps,
+    touchControls:
+      typeof input.touchControls === 'boolean' ? input.touchControls : DEFAULT_SETTINGS.touchControls,
   };
 }
 
 export function readSettings(): GameSettings {
   if (typeof window === 'undefined') return { ...DEFAULT_SETTINGS };
   try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
+    const raw =
+      localStorage.getItem(SETTINGS_KEY) || localStorage.getItem('aimforge-settings-v1');
     if (!raw) return { ...DEFAULT_SETTINGS };
     return sanitizeSettings(JSON.parse(raw));
   } catch {

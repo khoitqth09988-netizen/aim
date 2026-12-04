@@ -1,12 +1,14 @@
 'use client';
 
-import { X, Sliders } from 'lucide-react';
+import { Monitor, Sliders, Crosshair, X } from 'lucide-react';
 import {
   CROSSHAIR_COLORS,
   DEFAULT_SETTINGS,
   type CrosshairStyle,
   type GameSettings,
+  type GraphicsQuality,
 } from '@/lib/settings';
+import { ARENA_THEMES, type ArenaTheme } from '@/shared/bots';
 
 export default function SettingsPanel({
   settings,
@@ -22,172 +24,226 @@ export default function SettingsPanel({
   }
 
   return (
-    <div className="scores-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={onClose}>
       <section
-        className="scores-panel settings-panel"
+        className="modal-card settings-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="Cài đặt hệ thống"
+        aria-label="Cài đặt đồ hoạ và điều khiển"
         onClick={e => e.stopPropagation()}
       >
-        <div className="scores-heading">
+        <div className="modal-header">
           <div>
-            <span className="panel-eyebrow">CẤU HÌNH CHIẾN THUẬT / V2.0</span>
+            <span className="modal-eyebrow">CẤU HÌNH HỆ THỐNG · OFFLINE ENGINE 3.0</span>
             <h2>
-              <Sliders size={22} /> CÀI ĐẶT HỆ THỐNG
+              <Sliders size={22} /> ĐỒ HOẠ &amp; ĐIỀU KHIỂN
             </h2>
           </div>
-          <button className="close-panel" onClick={onClose} aria-label="Đóng">
-            <X size={20} />
+          <button className="icon-close" onClick={onClose} aria-label="Đóng">
+            <X size={19} />
           </button>
         </div>
-        <p>Tùy chỉnh chuột, góc nhìn, tâm ngắm và hiệu năng. Tự động lưu trên trình duyệt của bạn.</p>
 
-        <div className="settings-grid">
-          <label className="settings-field">
-            <span>TÊN ĐẶC VỤ (HIỂN THỊ BẢNG ĐIỂM &amp; CO-OP)</span>
-            <input
-              type="text"
-              maxLength={16}
-              value={settings.agentName}
-              onChange={e => patch({ agentName: e.target.value.slice(0, 16) || 'ĐẶC VỤ' })}
-              placeholder="ĐẶC VỤ"
-            />
-          </label>
-
-          <label className="settings-field">
-            <span>
-              ĐỘ NHẠY CHUỘT <strong>{settings.sensitivity.toFixed(2)}x</strong>
-            </span>
-            <input
-              type="range"
-              min={0.25}
-              max={3.0}
-              step={0.05}
-              value={settings.sensitivity}
-              onChange={e => patch({ sensitivity: Number(e.target.value) })}
-            />
-          </label>
-
-          <label className="settings-field">
-            <span>
-              GÓC NHÌN (FOV) <strong>{settings.fov}°</strong>
-            </span>
-            <input
-              type="range"
-              min={60}
-              max={105}
-              step={1}
-              value={settings.fov}
-              onChange={e => patch({ fov: Number(e.target.value) })}
-            />
-          </label>
-
-          <label className="settings-field">
-            <span>
-              ÂM LƯỢNG TỔNG <strong>{Math.round(settings.volume * 100)}%</strong>
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={settings.volume}
-              onChange={e => patch({ volume: Number(e.target.value), muted: false })}
-            />
-          </label>
-
-          <div className="settings-field">
-            <span>KIỂU TÂM NGẮM</span>
-            <div className="segmented-row">
-              {(
-                [
-                  ['cross', 'CHỮ THẬP'],
-                  ['dot', 'CHẤM TÂM'],
-                  ['circle', 'VÒNG QUANG HỌC'],
-                ] as [CrosshairStyle, string][]
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  className={settings.crosshairStyle === value ? 'active' : ''}
-                  onClick={() => patch({ crosshairStyle: value })}
-                >
-                  {label}
-                </button>
-              ))}
+        <div className="settings-columns">
+          {/* Column 1: Graphics & Environment */}
+          <div className="settings-section">
+            <div className="section-label">
+              <Monitor size={14} /> ĐỒ HOẠ 3D &amp; BỐI CẢNH
             </div>
-          </div>
 
-          <div className="settings-field">
-            <span>MÀU TÂM NGẮM</span>
-            <div className="color-swatches">
-              {CROSSHAIR_COLORS.map(item => (
-                <button
-                  key={item.value}
-                  type="button"
-                  title={item.label}
-                  className={settings.crosshairColor === item.value ? 'active' : ''}
-                  style={{ '--swatch': item.value } as React.CSSProperties}
-                  onClick={() => patch({ crosshairColor: item.value })}
-                >
-                  <i style={{ background: item.value }} />
-                  {item.label}
-                </button>
-              ))}
+            <div className="settings-field">
+              <span>BỐI CẢNH ÁNH SÁNG ĐẤU TRƯỜNG</span>
+              <div className="theme-cards">
+                {(['cyber', 'solar', 'cryo'] as ArenaTheme[]).map(id => {
+                  const t = ARENA_THEMES[id];
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`theme-choice ${settings.theme === id ? 'active' : ''}`}
+                      onClick={() => patch({ theme: id })}
+                    >
+                      <i
+                        style={{
+                          background: `linear-gradient(135deg, ${t.skyHorizon}, ${t.accentColor})`,
+                        }}
+                      />
+                      <b>{t.shortLabel}</b>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
 
-          <div className="settings-field">
-            <span>CHẤT LƯỢNG ĐỒ HỌA</span>
-            <div className="segmented-row">
-              <button
-                type="button"
-                className={settings.quality === 'high' ? 'active' : ''}
-                onClick={() => patch({ quality: 'high' })}
-              >
-                CAO (ĐỔ BÓNG MỊN)
-              </button>
-              <button
-                type="button"
-                className={settings.quality === 'low' ? 'active' : ''}
-                onClick={() => patch({ quality: 'low' })}
-              >
-                TỐI ƯU FPS (MÁY YẾU)
-              </button>
+            <div className="settings-field">
+              <span>CHẤT LƯỢNG KẾT XUẤT (GRAPHICS PRESET)</span>
+              <div className="segmented-row">
+                {(
+                  [
+                    ['ultra', 'SIÊU CẤP (HDR BLOOM)'],
+                    ['high', 'CAO (SẮC NÉT)'],
+                    ['low', 'TỐI ƯU FPS'],
+                  ] as [GraphicsQuality, string][]
+                ).map(([q, label]) => (
+                  <button
+                    key={q}
+                    type="button"
+                    className={settings.quality === q ? 'active' : ''}
+                    onClick={() => patch({ quality: q })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
 
-          <div className="settings-toggles">
-            <label>
+            <label className="settings-field">
+              <span>
+                GÓC NHÌN CAMERA (FOV) <strong>{settings.fov}°</strong>
+              </span>
               <input
-                type="checkbox"
-                checked={settings.showMinimap}
-                onChange={e => patch({ showMinimap: e.target.checked })}
+                type="range"
+                min={60}
+                max={105}
+                step={1}
+                value={settings.fov}
+                onChange={e => patch({ fov: Number(e.target.value) })}
               />
-              <span>HIỂN THỊ RADAR CHIẾN THUẬT (GÓC TRÁI)</span>
             </label>
-            <label>
+
+            <div className="settings-toggles">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={settings.showDamageNumbers}
+                  onChange={e => patch({ showDamageNumbers: e.target.checked })}
+                />
+                <span>HIỂN THỊ SỐ SÁT THƯƠNG NỔI 3D KHI BẮN TRÚNG</span>
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={settings.showMinimap}
+                  onChange={e => patch({ showMinimap: e.target.checked })}
+                />
+                <span>HIỂN THỊ RADAR QUÉT MỤC TIÊU</span>
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={settings.showFps}
+                  onChange={e => patch({ showFps: e.target.checked })}
+                />
+                <span>HIỂN THỊ CHỈ SỐ KHUNG HÌNH (FPS)</span>
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={settings.touchControls}
+                  onChange={e => patch({ touchControls: e.target.checked })}
+                />
+                <span>CHẾ ĐỘ NÚT ĐIỀU KHIỂN CẢM ỨNG (MOBILE / TABLET)</span>
+              </label>
+            </div>
+          </div>
+
+          {/* Column 2: Controls, Audio & Crosshair */}
+          <div className="settings-section">
+            <div className="section-label">
+              <Crosshair size={14} /> TÂM NGẮM, CHUỘT &amp; HỒ SƠ
+            </div>
+
+            <label className="settings-field">
+              <span>BIỆT DANH ĐẶC VỤ (LƯU TRÊN THIẾT BỊ)</span>
               <input
-                type="checkbox"
-                checked={settings.touchControls}
-                onChange={e => patch({ touchControls: e.target.checked })}
+                type="text"
+                maxLength={16}
+                value={settings.agentName}
+                onChange={e => patch({ agentName: e.target.value.slice(0, 16) || 'ĐẶC VỤ 01' })}
+                placeholder="ĐẶC VỤ 01"
               />
-              <span>BẬT NÚT ĐIỀU KHIỂN CẢM ỨNG (MOBILE / TABLET)</span>
             </label>
+
+            <label className="settings-field">
+              <span>
+                ĐỘ NHẠY CHUỘT (SENSITIVITY) <strong>{settings.sensitivity.toFixed(2)}x</strong>
+              </span>
+              <input
+                type="range"
+                min={0.25}
+                max={3.0}
+                step={0.05}
+                value={settings.sensitivity}
+                onChange={e => patch({ sensitivity: Number(e.target.value) })}
+              />
+            </label>
+
+            <label className="settings-field">
+              <span>
+                ÂM LƯỢNG TỔNG <strong>{Math.round(settings.volume * 100)}%</strong>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={settings.volume}
+                onChange={e => patch({ volume: Number(e.target.value), muted: false })}
+              />
+            </label>
+
+            <div className="settings-field">
+              <span>KIỂU TÂM NGẮM</span>
+              <div className="segmented-row">
+                {(
+                  [
+                    ['cross', 'CHỮ THẬP'],
+                    ['dot', 'CHẤM TÂM'],
+                    ['circle', 'VÒNG QUANG HỌC'],
+                  ] as [CrosshairStyle, string][]
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={settings.crosshairStyle === value ? 'active' : ''}
+                    onClick={() => patch({ crosshairStyle: value })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="settings-field">
+              <span>MÀU SẮC TÂM NGẮM</span>
+              <div className="color-swatches">
+                {CROSSHAIR_COLORS.map(item => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    className={settings.crosshairColor === item.value ? 'active' : ''}
+                    style={{ '--swatch': item.value } as React.CSSProperties}
+                    onClick={() => patch({ crosshairColor: item.value })}
+                  >
+                    <i style={{ background: item.value }} />
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
 
-        <div className="settings-footer">
+        <div className="modal-footer">
           <button
             type="button"
-            className="online-action secondary"
+            className="tactical-btn secondary"
             onClick={() => onChange({ ...DEFAULT_SETTINGS, agentName: settings.agentName })}
           >
             KHÔI PHỤC MẶC ĐỊNH
           </button>
-          <button type="button" className="online-action" onClick={onClose}>
-            XONG
+          <button type="button" className="tactical-btn primary" onClick={onClose}>
+            ÁP DỤNG &amp; ĐÓNG
           </button>
         </div>
       </section>

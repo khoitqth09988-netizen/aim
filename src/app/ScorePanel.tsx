@@ -1,179 +1,167 @@
 'use client';
 
-import { useRef, useState } from 'react';
-import { Cloud, HardDrive, Trophy, Users, X } from 'lucide-react';
-import { readLocalScores, sortScores, type Score } from '@/lib/scores';
-import { scoreServer, type OnlineConfig } from '@/lib/online';
+import { useMemo, useState } from 'react';
+import { Award, Trash2, Trophy, X } from 'lucide-react';
+import {
+  clearLocalScores,
+  computeCareerProfile,
+  readLocalScores,
+  sortScores,
+  type GameMode,
+  type Score,
+} from '@/lib/scores';
 
-const staticPages = process.env.NEXT_PUBLIC_STATIC_PAGES === 'true';
-const labels = { easy: 'DỄ', normal: 'THƯỜNG', hard: 'KHÓ' };
-
-type OnlineScore = {
-  name: string;
-  room: string;
-  kills: number;
-  shots: number;
-  hits: number;
-  headshots?: number;
-  wave?: number;
-  mode?: string;
-  time: number;
-  date: string;
+const diffLabels = { easy: 'DỄ', normal: 'THƯỜNG', hard: 'KHÓ' };
+const modeLabels: Record<GameMode, string> = {
+  waves: 'ĐỢT SÓNG',
+  timeattack: '90 GIÂY',
+  endless: 'TỰ DO',
 };
-type Entry = Score | OnlineScore;
-type Tab = 'local' | 'server' | 'online';
+
+type FilterMode = 'all' | GameMode;
 type Order = 'top' | 'recent';
 
-function ordered(scores: Score[], order: Order): Score[] {
-  return order === 'top'
-    ? sortScores(scores)
-    : [...scores].sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
-}
-
 export default function ScorePanel({
-  latest,
-  defaultName,
-  onlineConfig,
-  onNameChange,
+  onCleared,
   onClose,
 }: {
-  latest: Score | null;
-  defaultName: string;
-  onlineConfig: OnlineConfig | null;
-  onNameChange: (name: string) => void;
+  onCleared: () => void;
   onClose: () => void;
 }) {
-  const [scores, setScores] = useState<Entry[]>(() => ordered(readLocalScores(), 'top'));
-  const [tab, setTab] = useState<Tab>('local');
+  const [allScores, setAllScores] = useState<Score[]>(() => readLocalScores());
+  const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [order, setOrder] = useState<Order>('top');
-  const [name, setName] = useState(defaultName || 'ĐẶC VỤ');
-  const [onlyMine, setOnlyMine] = useState(false);
-  const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
-  const sequence = useRef(0);
+  const [confirmClear, setConfirmClear] = useState(false);
 
-  async function load(nextTab: Tab, nextOrder: Order, mine = onlyMine) {
-    const request = ++sequence.current;
-    setTab(nextTab);
-    setOrder(nextOrder);
-    setMessage('');
-    if (nextTab === 'local') {
-      setBusy(false);
-      setScores(ordered(readLocalScores(), nextOrder));
+  const career = useMemo(() => computeCareerProfile(allScores), [allScores]);
+
+  const displayed = useMemo(() => {
+    const filtered =
+      filterMode === 'all'
+        ? allScores
+        : allScores.filter(s => (s.mode || 'waves') === filterMode);
+    return order === 'top'
+      ? sortScores(filtered)
+      : [...filtered].sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+  }, [allScores, filterMode, order]);
+
+  function handleClear() {
+    if (!confirmClear) {
+      setConfirmClear(true);
       return;
     }
-    setBusy(true);
-    setScores([]);
-    try {
-      const url =
-        nextTab === 'online' && onlineConfig
-          ? new URL(scoreServer(onlineConfig.url))
-          : new URL('/api/scores', window.location.origin);
-      url.searchParams.set('sort', nextOrder);
-      if (nextTab === 'online' && mine && onlineConfig) {
-        url.searchParams.set('name', onlineConfig.name);
-      }
-      const response = await fetch(url, { cache: 'no-store' });
-      if (!response.ok) throw new Error();
-      const result: unknown = await response.json();
-      if (!Array.isArray(result)) throw new Error();
-      if (request === sequence.current) setScores(result as Entry[]);
-    } catch {
-      if (request === sequence.current) {
-        setMessage('Không kết nối được máy chủ. Lịch sử trên thiết bị vẫn được giữ lại.');
-      }
-    } finally {
-      if (request === sequence.current) setBusy(false);
-    }
-  }
-
-  async function submit() {
-    const cleanName = name.trim().slice(0, 16);
-    if (!latest || !cleanName) {
-      setMessage('Hãy nhập tên của bạn.');
-      return;
-    }
-    setBusy(true);
-    setMessage('');
-    onNameChange(cleanName);
-    try {
-      const response = await fetch('/api/scores', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...latest, name: cleanName }),
-      });
-      if (!response.ok) throw new Error();
-      setSubmitted(true);
-      await load('server', order);
-      setMessage('Đã gửi điểm lên máy chủ.');
-    } catch {
-      setMessage('Không thể gửi điểm. Hãy thử lại khi có kết nối.');
-    } finally {
-      setBusy(false);
-    }
+    clearLocalScores();
+    setAllScores([]);
+    setConfirmClear(false);
+    onCleared();
   }
 
   return (
-    <div className="scores-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={onClose}>
       <section
-        className="scores-panel"
+        className="modal-card scores-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="Bảng thành tích"
-        onClick={event => event.stopPropagation()}
+        aria-label="Hồ sơ đặc vụ và bảng thành tích"
+        onClick={e => e.stopPropagation()}
       >
-        <div className="scores-heading">
+        <div className="modal-header">
           <div>
-            <span className="panel-eyebrow">HỒ SƠ CHIẾN ĐẤU / 01</span>
+            <span className="modal-eyebrow">HỒ SƠ CHIẾN ĐẤU CÁ NHÂN · LƯU TRỮ NGOẠI TUYẾN</span>
             <h2>
-              <Trophy size={22} /> BẢNG THÀNH TÍCH
+              <Trophy size={22} /> HỒ SƠ &amp; KỶ LỤC
             </h2>
           </div>
-          <button className="close-panel" onClick={onClose} aria-label="Đóng">
-            <X size={20} />
+          <button className="icon-close" onClick={onClose} aria-label="Đóng">
+            <X size={19} />
           </button>
         </div>
-        <p>Thành tích offline lưu trên thiết bị. Lượt co-op được máy chủ lưu tự động khi kết thúc.</p>
 
+        {/* Career Progression Banner */}
+        <div className="career-banner">
+          <div className="career-rank-head">
+            <div className="career-lv">LV.{String(career.level).padStart(2, '0')}</div>
+            <div className="career-rank-info">
+              <small>QUÂN HÀM HIỆN TẠI</small>
+              <b>
+                <Award size={15} /> {career.rankTitle}
+              </b>
+              <div className="xp-track">
+                <i style={{ width: `${career.xpPercent}%` }} />
+              </div>
+            </div>
+            <div className="career-xp-num">
+              {career.xpCurrent} / {career.xpNext} XP
+            </div>
+          </div>
+
+          <div className="career-kpis">
+            <div>
+              <span>TỔNG HẠ GỤC</span>
+              <strong>{career.totalKills}</strong>
+            </div>
+            <div>
+              <span>HEADSHOT</span>
+              <strong>{career.totalHeadshots}</strong>
+            </div>
+            <div>
+              <span>KỶ LỤC ĐIỂM</span>
+              <strong>{career.bestPoints.toLocaleString('vi-VN')}</strong>
+            </div>
+            <div>
+              <span>ĐỢT CAO NHẤT</span>
+              <strong>W{career.bestWave}</strong>
+            </div>
+            <div>
+              <span>CHÍNH XÁC TB</span>
+              <strong>{career.avgAccuracy}%</strong>
+            </div>
+          </div>
+        </div>
+
+        {/* Mode Filter Tabs */}
         <div className="score-tabs">
-          <button className={tab === 'local' ? 'active' : ''} onClick={() => void load('local', order)}>
-            <HardDrive size={15} /> THIẾT BỊ
-          </button>
-          {!staticPages && (
-            <button className={tab === 'server' ? 'active' : ''} onClick={() => void load('server', order)}>
-              <Cloud size={15} /> MÁY CHỦ
+          {(
+            [
+              ['all', 'TẤT CẢ CHẾ ĐỘ'],
+              ['waves', 'ĐỢT SÓNG (WAVE)'],
+              ['timeattack', 'ĐUA 90 GIÂY'],
+              ['endless', 'HUẤN LUYỆN TỰ DO'],
+            ] as [FilterMode, string][]
+          ).map(([m, label]) => (
+            <button
+              key={m}
+              type="button"
+              className={filterMode === m ? 'active' : ''}
+              onClick={() => setFilterMode(m)}
+            >
+              {label}
             </button>
-          )}
-          {onlineConfig && (
-            <button className={tab === 'online' ? 'active' : ''} onClick={() => void load('online', order)}>
-              <Users size={15} /> CO-OP
-            </button>
-          )}
+          ))}
         </div>
 
-        <div className="score-filters">
-          <button className={order === 'top' ? 'active' : ''} onClick={() => void load(tab, 'top')}>
-            XẾP HẠNG
-          </button>
-          <button
-            className={order === 'recent' ? 'active' : ''}
-            onClick={() => void load(tab, 'recent')}
-          >
-            LỊCH SỬ GẦN ĐÂY
-          </button>
-          {tab === 'online' && (
-            <label>
-              <input
-                type="checkbox"
-                checked={onlyMine}
-                onChange={e => {
-                  setOnlyMine(e.target.checked);
-                  void load(tab, order, e.target.checked);
-                }}
-              />{' '}
-              CHỈ TÊN CỦA TÔI
-            </label>
+        <div className="score-Subbar">
+          <div className="sort-pills">
+            <button
+              type="button"
+              className={order === 'top' ? 'active' : ''}
+              onClick={() => setOrder('top')}
+            >
+              ĐIỂM CAO NHẤT
+            </button>
+            <button
+              type="button"
+              className={order === 'recent' ? 'active' : ''}
+              onClick={() => setOrder('recent')}
+            >
+              LỊCH SỬ GẦN ĐÂY
+            </button>
+          </div>
+          {allScores.length > 0 && (
+            <button type="button" className="clear-scores-btn" onClick={handleClear}>
+              <Trash2 size={13} />{' '}
+              {confirmClear ? 'NHẤN LẦN NỮA ĐỂ XÓA' : 'XÓA DỮ LIỆU'}
+            </button>
           )}
         </div>
 
@@ -181,68 +169,43 @@ export default function ScorePanel({
           <div className="score-row score-header">
             <span>#</span>
             <span>ĐẶC VỤ</span>
-            <span>{tab === 'online' ? 'PHÒNG' : 'CHẾ ĐỘ'}</span>
-            <span>HS / CX</span>
-            <span>HẠ GỤC</span>
+            <span>CHẾ ĐỘ</span>
+            <span>HẠ / HS / CX</span>
+            <span>ĐIỂM SỐ</span>
           </div>
-          {scores.length === 0 ? (
-            <div className="score-empty">{busy ? 'ĐANG TẢI...' : 'CHƯA CÓ THÀNH TÍCH NÀO'}</div>
+          {displayed.length === 0 ? (
+            <div className="score-empty">
+              CHƯA CÓ LƯỢT ĐẤU NÀO — HÃY XUẤT KÍCH ĐỂ GHI KỶ LỤC ĐẦU TIÊN
+            </div>
           ) : (
-            scores.slice(0, 20).map((score, i) => {
+            displayed.slice(0, 25).map((score, i) => {
               const acc = score.shots ? Math.round((score.hits / score.shots) * 100) : 0;
               const hs = score.headshots ?? 0;
-              const modeTag =
-                'room' in score
-                  ? `${score.room}${score.wave && score.mode === 'waves' ? ` · W${score.wave}` : ''}`
-                  : `${labels[score.difficulty]}${score.mode === 'waves' && score.wave ? ` · W${score.wave}` : ''}`;
+              const pts = score.points ?? score.kills * 100;
+              const modeText = `${modeLabels[score.mode || 'waves']} · ${diffLabels[score.difficulty]}${
+                (score.mode || 'waves') === 'waves' && score.wave ? ` · W${score.wave}` : ''
+              }`;
               return (
-                <div
-                  className="score-row"
-                  key={`${score.date}-${i}`}
-                  title={new Date(score.date).toLocaleString('vi-VN')}
-                >
-                  <span>{String(i + 1).padStart(2, '0')}</span>
+                <div className="score-row" key={`${score.date}-${i}`}>
+                  <span className="rank-num">{String(i + 1).padStart(2, '0')}</span>
                   <span>
-                    {score.name}
-                    {order === 'recent' && (
-                      <small className="score-date">
-                        {new Date(score.date).toLocaleString('vi-VN')} ·{' '}
-                        {Math.floor(score.time / 60)}:
-                        {String(Math.floor(score.time % 60)).padStart(2, '0')}
-                      </small>
-                    )}
+                    <b>{score.name}</b>
+                    <small className="score-date">
+                      {new Date(score.date).toLocaleString('vi-VN')} ·{' '}
+                      {Math.floor(score.time / 60)}:
+                      {String(Math.floor(score.time % 60)).padStart(2, '0')}
+                    </small>
                   </span>
-                  <span>{modeTag}</span>
+                  <span>{modeText}</span>
                   <span>
-                    {hs > 0 ? `${hs} HS · ` : ''}
-                    {acc}%
+                    {score.kills} K · {hs} HS · {acc}%
                   </span>
-                  <strong>{score.kills}</strong>
+                  <strong>{pts.toLocaleString('vi-VN')}</strong>
                 </div>
               );
             })
           )}
         </div>
-
-        {!staticPages && latest && (
-          <div className="score-submit">
-            <label htmlFor="agent-name">GỬI LƯỢT VỪA CHƠI LÊN MÁY CHỦ NEXT.JS</label>
-            <div>
-              <input
-                id="agent-name"
-                maxLength={16}
-                value={name}
-                onChange={event => setName(event.target.value)}
-                placeholder="Tên đặc vụ"
-              />
-              <button disabled={busy || submitted} onClick={() => void submit()}>
-                {submitted ? 'ĐÃ GỬI' : 'GỬI ĐIỂM ↗'}
-              </button>
-            </div>
-            <small>Điểm gửi thủ công không được xác minh chống gian lận.</small>
-          </div>
-        )}
-        {message && <div className="score-message">{message}</div>}
       </section>
     </div>
   );

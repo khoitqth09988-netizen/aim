@@ -6,6 +6,7 @@ export type WeaponSpec = {
   slot: 1 | 2 | 3;
   code: string;
   label: string;
+  description: string;
   auto: boolean;
   magazine: number;
   cooldownSec: number;
@@ -18,6 +19,12 @@ export type WeaponSpec = {
   recoilKick: number;
   maxRange: number;
   tracerColor: string;
+  accentHex: string;
+  bars: {
+    power: number;
+    cadence: number;
+    precision: number;
+  };
 };
 
 export const WEAPON_ORDER: readonly WeaponId[] = ['rifle', 'shotgun', 'dmr'];
@@ -28,54 +35,63 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     slot: 1,
     code: 'AEGIS-IX',
     label: 'TRƯỜNG XUNG KÍCH',
+    description: 'Cân bằng hoàn hảo ở mọi cự ly, bắn liên thanh tốc độ cao với kính ngắm Holo.',
     auto: true,
     magazine: 30,
-    cooldownSec: 0.14,
-    reloadSec: 1.4,
+    cooldownSec: 0.135,
+    reloadSec: 1.38,
     damage: 34,
     pellets: 1,
     spreadHip: 0,
     spreadAds: 0,
-    adsZoom: 0.78,
-    recoilKick: 0.011,
+    adsZoom: 0.77,
+    recoilKick: 0.01,
     maxRange: 95,
-    tracerColor: '#bfffe2',
+    tracerColor: '#8effd8',
+    accentHex: '#69f7c6',
+    bars: { power: 58, cadence: 88, precision: 82 },
   },
   shotgun: {
     id: 'shotgun',
     slot: 2,
     code: 'HYDRA-12',
     label: 'SHOTGUN CHIẾN THUẬT',
+    description: 'Phóng đồng loạt 7 mảnh đạn nhiệt áp, hủy diệt mục tiêu áp sát chỉ trong 1 nhịp.',
     auto: false,
     magazine: 8,
-    cooldownSec: 0.66,
-    reloadSec: 1.7,
-    damage: 16,
+    cooldownSec: 0.64,
+    reloadSec: 1.68,
+    damage: 17,
     pellets: 7,
-    spreadHip: 0.055,
-    spreadAds: 0.032,
+    spreadHip: 0.054,
+    spreadAds: 0.03,
     adsZoom: 0.86,
-    recoilKick: 0.042,
+    recoilKick: 0.04,
     maxRange: 38,
-    tracerColor: '#ffd599',
+    tracerColor: '#ffd280',
+    accentHex: '#ffb357',
+    bars: { power: 95, cadence: 42, precision: 46 },
   },
   dmr: {
     id: 'dmr',
     slot: 3,
     code: 'VORTEX-SR',
-    label: 'BẮN TỈA TẦM XA',
+    label: 'BẮN TỈA QUANG HỌC',
+    description: 'Xuyên giáp vận tốc siêu thanh, trang bị ống ngắm thu phóng sâu — 1 viên Headshot hạ gục.',
     auto: false,
     magazine: 10,
-    cooldownSec: 0.42,
-    reloadSec: 1.55,
-    damage: 62,
+    cooldownSec: 0.4,
+    reloadSec: 1.52,
+    damage: 64,
     pellets: 1,
-    spreadHip: 0.008,
+    spreadHip: 0.007,
     spreadAds: 0,
-    adsZoom: 0.52,
-    recoilKick: 0.028,
-    maxRange: 110,
-    tracerColor: '#9be6ff',
+    adsZoom: 0.5,
+    recoilKick: 0.026,
+    maxRange: 115,
+    tracerColor: '#7be3ff',
+    accentHex: '#56dcff',
+    bars: { power: 92, cadence: 55, precision: 98 },
   },
 };
 
@@ -93,11 +109,6 @@ export function computeDamage(baseDamage: number, zone: HitboxZone): number {
   return Math.max(1, Math.round(baseDamage * HITBOX_MULTIPLIER[zone]));
 }
 
-/**
- * Generates deterministic unit direction vectors [dx, dy, dz] for a weapon shot.
- * Single-pellet shots fire along (yaw, pitch) with optional tiny hip offset;
- * multi-pellet shots (shotgun) fire 1 center ray + 6 hexagonal ring rays rotated by shotIndex.
- */
 export function computePelletDirections(
   yaw: number,
   pitch: number,
@@ -129,10 +140,6 @@ export function computePelletDirections(
   return directions;
 }
 
-/**
- * Ray vs multi-zone bot hitbox (head / body / limb) scaled by bot archetype scale.
- * Returns closest intersection distance `t` and zone, or null if missed.
- */
 export function intersectBotHitbox(
   from: readonly [number, number, number],
   dir: readonly [number, number, number],
@@ -141,7 +148,6 @@ export function intersectBotHitbox(
   scale = 1,
   maxDistance = 100,
 ): { distance: number; zone: HitboxZone } | null {
-  // Check priority zones: head sphere first, then torso sphere, then lower limbs sphere.
   const zones: { cy: number; radius: number; zone: HitboxZone }[] = [
     { cy: 2.08 * scale, radius: 0.36 * scale, zone: 'head' },
     { cy: 1.35 * scale, radius: 0.72 * scale, zone: 'body' },
