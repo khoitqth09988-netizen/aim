@@ -1,7 +1,8 @@
 export type Difficulty = 'easy' | 'normal' | 'hard';
-export type GameMode = 'endless' | 'waves';
+export type GameMode = 'waves' | 'timeattack' | 'endless';
 export type BotKind = 'striker' | 'rusher' | 'heavy';
 export type PickupKind = 'medkit' | 'ammo';
+export type ArenaTheme = 'cyber' | 'solar' | 'cryo';
 
 export type PickupData = {
   id: number;
@@ -22,17 +23,96 @@ export type BotSpec = {
   cooldownJitter: number;
   scale: number;
   armorColor: string;
+  secondaryColor: string;
   glowColor: string;
   dropChance: number;
+  scoreValue: number;
+};
+
+export const ARENA_THEMES: Record<
+  ArenaTheme,
+  {
+    id: ArenaTheme;
+    label: string;
+    shortLabel: string;
+    skyTop: string;
+    skyHorizon: string;
+    fogColor: string;
+    fogDensity: number;
+    hemiSky: string;
+    hemiGround: string;
+    sunColor: string;
+    sunIntensity: number;
+    floorBase: string;
+    wallBase: string;
+    coverBase: string;
+    accentColor: string;
+    secondaryAccent: string;
+  }
+> = {
+  cyber: {
+    id: 'cyber',
+    label: 'ĐÊM NGỌC LỤC · SECTOR 07',
+    shortLabel: 'NGỌC LỤC',
+    skyTop: '#071116',
+    skyHorizon: '#1b3538',
+    fogColor: '#15272a',
+    fogDensity: 0.017,
+    hemiSky: '#b7f0df',
+    hemiGround: '#1a2428',
+    sunColor: '#d9f4e6',
+    sunIntensity: 2.9,
+    floorBase: '#2a3635',
+    wallBase: '#233030',
+    coverBase: '#1b2627',
+    accentColor: '#69f7c6',
+    secondaryAccent: '#f0a854',
+  },
+  solar: {
+    id: 'solar',
+    label: 'HOÀNG HÔN LÒ PHẢN ỨNG',
+    shortLabel: 'HOÀNG HÔN',
+    skyTop: '#191019',
+    skyHorizon: '#593325',
+    fogColor: '#36221c',
+    fogDensity: 0.016,
+    hemiSky: '#ffd5a8',
+    hemiGround: '#2b1d1b',
+    sunColor: '#ffbe7b',
+    sunIntensity: 3.3,
+    floorBase: '#382f2c',
+    wallBase: '#2f2726',
+    coverBase: '#241d1d',
+    accentColor: '#ff9d47',
+    secondaryAccent: '#5de6ff',
+  },
+  cryo: {
+    id: 'cryo',
+    label: 'PHÒNG THÍ NGHIỆM CRYO',
+    shortLabel: 'BĂNG GIÁ',
+    skyTop: '#0b1829',
+    skyHorizon: '#2d4f6c',
+    fogColor: '#1f374d',
+    fogDensity: 0.014,
+    hemiSky: '#dff4ff',
+    hemiGround: '#243546',
+    sunColor: '#eef8ff',
+    sunIntensity: 3.1,
+    floorBase: '#3c4c5c',
+    wallBase: '#324252',
+    coverBase: '#243240',
+    accentColor: '#56dcff',
+    secondaryAccent: '#a78bfa',
+  },
 };
 
 export const DIFFICULTY_TUNING: Record<
   Difficulty,
-  { speedMult: number; damageMult: number; cooldownMult: number; label: string }
+  { speedMult: number; damageMult: number; cooldownMult: number; scoreMult: number; label: string }
 > = {
-  easy: { speedMult: 0.72, damageMult: 0.625, cooldownMult: 1.4, label: 'DỄ' },
-  normal: { speedMult: 1.0, damageMult: 1.0, cooldownMult: 1.0, label: 'THƯỜNG' },
-  hard: { speedMult: 1.42, damageMult: 1.5, cooldownMult: 0.7, label: 'KHÓ' },
+  easy: { speedMult: 0.72, damageMult: 0.625, cooldownMult: 1.4, scoreMult: 0.85, label: 'DỄ' },
+  normal: { speedMult: 1.0, damageMult: 1.0, cooldownMult: 1.0, scoreMult: 1.0, label: 'THƯỜNG' },
+  hard: { speedMult: 1.42, damageMult: 1.5, cooldownMult: 0.7, scoreMult: 1.35, label: 'KHÓ' },
 };
 
 export const BOT_SPECS: Record<BotKind, BotSpec> = {
@@ -40,46 +120,52 @@ export const BOT_SPECS: Record<BotKind, BotSpec> = {
     kind: 'striker',
     label: 'STRIKER',
     maxHealth: 100,
-    speed: 1.5,
+    speed: 1.55,
     stopDistance: 9,
     fireRange: 22,
     damage: 8,
     cooldownBase: 2.3,
-    cooldownJitter: 1.5,
+    cooldownJitter: 1.4,
     scale: 1.0,
-    armorColor: '#879889',
-    glowColor: '#ff8a59',
-    dropChance: 0.25,
+    armorColor: '#7d9185',
+    secondaryColor: '#253534',
+    glowColor: '#ff7b47',
+    dropChance: 0.26,
+    scoreValue: 100,
   },
   rusher: {
     kind: 'rusher',
     label: 'RUSHER',
     maxHealth: 70,
-    speed: 2.55,
+    speed: 2.65,
     stopDistance: 3.4,
     fireRange: 14,
     damage: 6,
-    cooldownBase: 1.45,
-    cooldownJitter: 0.85,
-    scale: 0.86,
-    armorColor: '#98926e',
-    glowColor: '#ffda57',
-    dropChance: 0.28,
+    cooldownBase: 1.42,
+    cooldownJitter: 0.8,
+    scale: 0.88,
+    armorColor: '#9e9262',
+    secondaryColor: '#2c2920',
+    glowColor: '#ffdd4a',
+    dropChance: 0.3,
+    scoreValue: 135,
   },
   heavy: {
     kind: 'heavy',
     label: 'TITAN',
     maxHealth: 240,
-    speed: 1.05,
+    speed: 1.08,
     stopDistance: 10.5,
     fireRange: 26,
     damage: 13,
-    cooldownBase: 2.5,
-    cooldownJitter: 1.1,
-    scale: 1.24,
-    armorColor: '#6f6478',
-    glowColor: '#ff477e',
-    dropChance: 0.85,
+    cooldownBase: 2.45,
+    cooldownJitter: 1.05,
+    scale: 1.26,
+    armorColor: '#6c627a',
+    secondaryColor: '#231f2b',
+    glowColor: '#ff3b7f',
+    dropChance: 0.88,
+    scoreValue: 300,
   },
 };
 
@@ -88,27 +174,24 @@ export function isDifficulty(value: unknown): value is Difficulty {
 }
 
 export function isGameMode(value: unknown): value is GameMode {
-  return value === 'endless' || value === 'waves';
+  return value === 'waves' || value === 'timeattack' || value === 'endless';
 }
 
-/**
- * Picks the next respawn archetype in endless mode based on total team/player kills.
- * First 6 spawns are always standard 'striker' units for consistent opening & test parity.
- */
+export function isArenaTheme(value: unknown): value is ArenaTheme {
+  return value === 'cyber' || value === 'solar' || value === 'cryo';
+}
+
 export function pickEndlessBotKind(spawnCounter: number): BotKind {
   if (spawnCounter < 6) return 'striker';
-  if (spawnCounter % 9 === 0) return 'heavy';
+  if (spawnCounter % 8 === 0) return 'heavy';
   if (spawnCounter % 3 === 0) return 'rusher';
   return 'striker';
 }
 
-/**
- * Generates the bot roster for a given wave number (1-indexed) and active player count.
- */
 export function buildWaveRoster(wave: number, playerCount = 1): BotKind[] {
   const w = Math.max(1, Math.floor(wave));
-  const extraForCoop = Math.max(0, playerCount - 1) * 2;
-  const total = Math.min(30, 4 + w * 2 + extraForCoop);
+  const extra = Math.max(0, playerCount - 1) * 2;
+  const total = Math.min(30, 4 + w * 2 + extra);
   const roster: BotKind[] = [];
 
   const heavyCount = w >= 3 ? Math.min(4, Math.floor((w - 1) / 2) + (w % 5 === 0 ? 1 : 0)) : 0;

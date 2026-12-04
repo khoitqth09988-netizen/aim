@@ -1,10 +1,17 @@
 'use client';
 
-import { Gauge, Shield, Target, Wifi } from 'lucide-react';
+import { Flame, Gauge, Shield, Target } from 'lucide-react';
 import { WEAPONS, WEAPON_ORDER, type WeaponId } from '@/shared/weapons';
 import type { GameMode } from '@/shared/bots';
 import type { GameSettings } from '@/lib/settings';
-import type { RemotePlayer } from '@/lib/online';
+
+export type KillFeedEntry = {
+  id: number;
+  weaponCode: string;
+  botLabel: string;
+  headshot: boolean;
+  points: number;
+};
 
 export type HudStats = {
   health: number;
@@ -15,94 +22,154 @@ export type HudStats = {
   shots: number;
   hits: number;
   headshots: number;
+  points: number;
+  streak: number;
+  maxStreak: number;
   time: number;
+  timeLeft: number;
   reloading: boolean;
+  reloadProgress: number;
   medkits: number;
   wave: number;
   remaining: number;
   mode: GameMode;
   crouching: boolean;
+  airborne: boolean;
   ads: boolean;
-  downed: boolean;
-  bleedout: number;
-  pingMs: number;
+  fps: number;
 };
 
 export function formatTime(seconds: number): string {
-  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(
-    Math.floor(seconds % 60),
-  ).padStart(2, '0')}`;
+  const s = Math.max(0, Math.floor(seconds));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
 export default function Hud({
   stats,
   settings,
-  onlineConnected,
-  roomName,
   hitState,
+  hurtAngleDeg,
   banner,
-  nearbyDownedName,
-  tabOpen,
-  roster,
+  killFeed,
   radarCanvasRef,
   onSelectWeapon,
 }: {
   stats: HudStats;
   settings: GameSettings;
-  onlineConnected: boolean;
-  roomName?: string;
   hitState: 'none' | 'body' | 'head';
+  hurtAngleDeg: number | null;
   banner: string;
-  nearbyDownedName: string;
-  tabOpen: boolean;
-  roster: RemotePlayer[];
+  killFeed: readonly KillFeedEntry[];
   radarCanvasRef: React.RefObject<HTMLCanvasElement | null>;
   onSelectWeapon: (weapon: WeaponId) => void;
 }) {
   const accuracy = stats.shots ? Math.round((stats.hits / stats.shots) * 100) : 0;
   const activeSpec = WEAPONS[stats.weapon];
+  const timerValue = stats.mode === 'timeattack' ? stats.timeLeft : stats.time;
+  const urgentTime = stats.mode === 'timeattack' && stats.timeLeft <= 15;
+  const pipCount = Math.min(15, activeSpec.magazine);
+  const filledPips = Math.round((stats.ammo / activeSpec.magazine) * pipCount);
 
   return (
     <>
-      {/* Top Status Strip */}
-      <div className="play-top">
-        <div>
-          <span className="live-dot" />
-          {stats.mode === 'waves' ? `ĐỢT ${String(stats.wave).padStart(2, '0')}` : 'TỰ DO'}
-          <small>
-            {' '}
-            /{' '}
-            {stats.mode === 'waves'
-              ? `CÒN ${stats.remaining} MỤC TIÊU`
-              : onlineConnected
-                ? `CO-OP ${roomName}`
-                : 'ĐẤU VỚI BOT'}
-          </small>
-        </div>
-        <strong>{formatTime(stats.time)}</strong>
-        {onlineConnected && (
-          <div className="ping-pill">
-            <Wifi size={12} /> {stats.pingMs > 0 ? `${stats.pingMs} ms` : 'ONLINE'}
-          </div>
-        )}
+      {/* Subtle Tactical Helmet Visor Brackets */}
+      <div className="visor-frame" aria-hidden="true">
+        <i className="vc tl" />
+        <i className="vc tr" />
+        <i className="vc bl" />
+        <i className="vc br" />
       </div>
 
-      {/* Tactical Radar / Minimap */}
+      {/* Top Combat Telemetry Console */}
+      <div className="hud-top-console">
+        <div className="console-seg mode">
+          <span className="live-dot" />
+          <div>
+            <small>
+              {stats.mode === 'waves'
+                ? 'CHIẾN DỊCH ĐỢT SÓNG'
+                : stats.mode === 'timeattack'
+                  ? 'ĐUA ĐIỂM TỐC ĐỘ'
+                  : 'HUẤN LUYỆN TỰ DO'}
+            </small>
+            <b>
+              {stats.mode === 'waves'
+                ? `ĐỢT ${String(stats.wave).padStart(2, '0')} · CÒN ${stats.remaining}`
+                : stats.mode === 'timeattack'
+                  ? `${stats.kills} HẠ GỤC`
+                  : `ĐỢT LIÊN TỤC`}
+            </b>
+          </div>
+        </div>
+
+        <div className={`console-timer ${urgentTime ? 'urgent' : ''}`}>
+          {formatTime(timerValue)}
+        </div>
+
+        <div className="console-seg score">
+          <div>
+            <small>ĐIỂM CHIẾN ĐẤU</small>
+            <b>{stats.points.toLocaleString('vi-VN')}</b>
+          </div>
+          {stats.streak >= 2 && (
+            <span className="streak-badge">
+              <Flame size={13} /> ×{stats.streak}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Top-Left Tactical Radar & Telemetry */}
       {settings.showMinimap && (
-        <div className="radar-wrap" aria-hidden="true">
-          <canvas ref={radarCanvasRef} width={136} height={136} className="radar-canvas" />
-          <div className="radar-caption">RADAR · [TAB] ĐỘI HÌNH</div>
+        <div className="radar-hud" aria-hidden="true">
+          <canvas ref={radarCanvasRef} width={144} height={144} className="radar-canvas" />
+          <div className="radar-meta">
+            <span>RADAR SECTOR 07</span>
+            {settings.showFps && <b>{stats.fps} FPS</b>}
+          </div>
+        </div>
+      )}
+      {!settings.showMinimap && settings.showFps && (
+        <div className="fps-standalone">{stats.fps} FPS</div>
+      )}
+
+      {/* Top-Right Live Kill Feed */}
+      {killFeed.length > 0 && (
+        <div className="kill-feed" aria-hidden="true">
+          {killFeed.map(item => (
+            <div className={`kill-card ${item.headshot ? 'hs' : ''}`} key={item.id}>
+              <span className="kf-gun">{item.weaponCode}</span>
+              <span className="kf-icon">{item.headshot ? '⚡ HEADSHOT' : '⌖'}</span>
+              <b className="kf-target">{item.botLabel}</b>
+              <em className="kf-pts">+{item.points}</em>
+            </div>
+          ))}
         </div>
       )}
 
-      {/* DMR Scope Vignette when Aiming Down Sights */}
-      {stats.ads && stats.weapon === 'dmr' && <div className="scope-overlay" aria-hidden="true" />}
+      {/* DMR Precision Scope Overlay */}
+      {stats.ads && stats.weapon === 'dmr' && (
+        <div className="scope-overlay" aria-hidden="true">
+          <div className="scope-ring" />
+        </div>
+      )}
 
-      {/* Center Dynamic Crosshair */}
+      {/* Directional Damage Indicator Arc */}
+      {hurtAngleDeg !== null && (
+        <div
+          className="damage-direction"
+          style={{ transform: `translate(-50%, -50%) rotate(${hurtAngleDeg}deg)` }}
+          aria-hidden="true"
+        >
+          <i />
+        </div>
+      )}
+
+      {/* Center Dynamic Crosshair + Reload Ring */}
       <div
-        className={`crosshair style-${settings.crosshairStyle} ${
-          stats.ads ? 'ads' : ''
-        } ${hitState === 'head' ? 'headshot' : hitState === 'body' ? 'hit' : ''}`}
+        className={`crosshair style-${settings.crosshairStyle} ${stats.ads ? 'ads' : ''} ${
+          hitState === 'head' ? 'headshot' : hitState === 'body' ? 'hit' : ''
+        }`}
         style={{ '--ch-color': settings.crosshairColor } as React.CSSProperties}
       >
         <span />
@@ -110,73 +177,68 @@ export default function Hud({
         <span />
         <span />
         <i />
+        {stats.reloading && (
+          <svg className="reload-ring" viewBox="0 0 44 44">
+            <circle cx="22" cy="22" r="19" className="ring-bg" />
+            <circle
+              cx="22"
+              cy="22"
+              r="19"
+              className="ring-fg"
+              style={{
+                strokeDashoffset: `${119.4 * (1 - stats.reloadProgress)}`,
+              }}
+            />
+          </svg>
+        )}
       </div>
-      {hitState === 'head' && <div className="headshot-tag">HEADSHOT ×2</div>}
 
-      {/* Tactical Wave / Pickup / Revive Notifications */}
+      {hitState === 'head' && <div className="headshot-tag">⚡ HEADSHOT ×2</div>}
       {banner && <div className="hud-banner">{banner}</div>}
 
-      {stats.downed && (
-        <div className="downed-alert">
-          <b>⚠ BẠN ĐANG BỊ GỤC ({stats.bleedout}s)</b>
-          <span>Hãy di chuyển về phía đồng đội để được cứu!</span>
-        </div>
-      )}
-
-      {!stats.downed && nearbyDownedName && (
-        <div className="revive-prompt">
-          NHẤN <b>[E]</b> ĐỂ CỨU ĐỒNG ĐỘI <strong>{nearbyDownedName}</strong>
-        </div>
-      )}
-
-      {/* In-Match Squad Scoreboard ([Tab]) */}
-      {tabOpen && (
-        <div className="tab-scoreboard">
-          <div className="tab-title">
-            <span>ĐỘI HÌNH CHIẾN ĐẤU {onlineConnected && roomName ? `· PHÒNG ${roomName}` : ''}</span>
-            <small>ĐỢT {stats.wave}</small>
-          </div>
-          <div className="tab-row header">
-            <span>ĐẶC VỤ</span>
-            <span>TRẠNG THÁI</span>
-            <span>SINH LỰC</span>
-            <span>HẠ GỤC</span>
-          </div>
-          <div className="tab-row self">
-            <span>{settings.agentName} (BẠN)</span>
-            <span>{stats.downed ? 'ĐANG GỤC' : 'CHIẾN ĐẤU'}</span>
-            <span>{stats.health} HP</span>
-            <strong>{stats.kills}</strong>
-          </div>
-          {roster.map(ally => (
-            <div className="tab-row" key={ally.id}>
-              <span>{ally.name}</span>
-              <span>{ally.downed ? '⚠ CẦN CỨU' : ally.health > 0 ? 'CHIẾN ĐẤU' : 'ĐÃ HẠ'}</span>
-              <span>{ally.health} HP</span>
-              <strong>{ally.kills ?? 0}</strong>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Bottom Tactical HUD */}
+      {/* Bottom Visor Combat Panels */}
       <div className="playing-hud">
-        <div className="hud-health">
-          <div className="hud-label">
-            <Shield size={14} /> SINH LỰC{' '}
-            {stats.crouching && <em className="stance-pill">NGỒI NẤP</em>}
+        {/* Left: Biometrics & Armor Health */}
+        <div className="hud-panel bio-panel">
+          <div className="hud-label-row">
+            <span>
+              <Shield size={14} /> GIÁP SINH HỌC
+            </span>
+            <em className="stance-tag">
+              {stats.airborne ? 'TRÊN KHÔNG' : stats.crouching ? 'NGỒI NẤP' : 'CƠ ĐỘNG'}
+            </em>
           </div>
-          <div className={`hud-value ${stats.health <= 30 ? 'low' : ''}`}>
-            {stats.health}
-            <small> / 100</small>
+          <div className="bio-main">
+            <div className={`hud-big-num ${stats.health <= 30 ? 'critical' : ''}`}>
+              {stats.health}
+              <small>/100</small>
+            </div>
+            <div className="medkit-slots" title="Nhấn [Q] dùng Bộ cứu thương (+35 HP)">
+              <small>[Q] CỨU THƯƠNG</small>
+              <div>
+                {[0, 1, 2, 3, 4].map(idx => (
+                  <i key={idx} className={idx < stats.medkits ? 'filled' : ''} />
+                ))}
+              </div>
+            </div>
           </div>
-          <div className="health-track">
-            <i style={{ width: `${stats.health}%` }} />
+          <div className="segmented-hp">
+            {Array.from({ length: 20 }, (_, idx) => {
+              const threshold = (idx + 1) * 5;
+              const active = stats.health >= threshold - 2;
+              return (
+                <i
+                  key={idx}
+                  className={`${active ? 'on' : ''} ${stats.health <= 30 && active ? 'crit' : ''}`}
+                />
+              );
+            })}
           </div>
         </div>
 
-        <div className="hud-center-stack">
-          <div className="weapon-bar">
+        {/* Center: 3-Weapon Tactical Dock + Combat KPIs */}
+        <div className="hud-center-dock">
+          <div className="weapon-dock">
             {WEAPON_ORDER.map(id => {
               const w = WEAPONS[id];
               const active = stats.weapon === id;
@@ -184,50 +246,59 @@ export default function Hud({
                 <button
                   key={id}
                   type="button"
-                  className={`weapon-slot ${active ? 'active' : ''}`}
+                  className={`dock-slot ${active ? 'active' : ''}`}
+                  style={{ '--slot-accent': w.accentHex } as React.CSSProperties}
                   onPointerDown={e => {
                     e.stopPropagation();
                     onSelectWeapon(id);
                   }}
                 >
-                  <small>[{w.slot}]</small>
+                  <span className="slot-key">[{w.slot}]</span>
                   <b>{w.code}</b>
-                  <span>{stats.ammos[id]}</span>
+                  <small>
+                    {stats.ammos[id]}/{w.magazine}
+                  </small>
                 </button>
               );
             })}
           </div>
 
-          <div className="hud-score">
+          <div className="combat-kpis">
             <div>
-              <span className="med-icon">✚</span> [Q] MÁU <strong>{stats.medkits}</strong>
+              <Target size={13} /> HẠ <strong>{String(stats.kills).padStart(2, '0')}</strong>
             </div>
             <div>
-              <Target size={14} /> HẠ GỤC <strong>{String(stats.kills).padStart(2, '0')}</strong>
+              ⚡ HS <strong>{stats.headshots}</strong>
             </div>
             <div>
-              ◎ HS <strong>{stats.headshots}</strong>
-            </div>
-            <div>
-              <Gauge size={14} /> CX <strong>{accuracy}%</strong>
+              <Gauge size={13} /> CX <strong>{accuracy}%</strong>
             </div>
           </div>
         </div>
 
-        <div className="hud-ammo">
-          <div className="hud-label">
-            {activeSpec.code} <span> / {activeSpec.label}</span>
+        {/* Right: Ballistics & Magazine Telemetry */}
+        <div className="hud-panel ammo-panel">
+          <div className="hud-label-row right">
+            <span>{activeSpec.code}</span>
+            <small>{activeSpec.label}</small>
           </div>
-          <div className="hud-value">
-            {String(stats.ammo).padStart(2, '0')}
-            <small> / {String(activeSpec.magazine).padStart(2, '0')}</small>
+          <div className="ammo-main">
+            <div className={`hud-big-num ${stats.ammo === 0 ? 'critical' : ''}`}>
+              {String(stats.ammo).padStart(2, '0')}
+              <small>/{String(activeSpec.magazine).padStart(2, '0')}</small>
+            </div>
           </div>
-          <div className="ammo-caption">
+          <div className="ammo-pips">
+            {Array.from({ length: pipCount }, (_, idx) => (
+              <i key={idx} className={idx < filledPips ? 'on' : ''} />
+            ))}
+          </div>
+          <div className="ammo-hint">
             {stats.reloading
               ? 'ĐANG NẠP ĐẠN...'
               : stats.ads
-                ? 'ĐANG NGẮM CHUẨN (ADS)'
-                : '[R] NẠP · [CHUỘT PHẢI] NGẮM'}
+                ? 'CHẾ ĐỘ NGẮM QUANG HỌC (ADS)'
+                : '[R] NẠP ĐẠN · [CHUỘT PHẢI] NGẮM'}
           </div>
         </div>
       </div>

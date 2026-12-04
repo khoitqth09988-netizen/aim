@@ -11,7 +11,6 @@ export default function TouchControls({
   bridgeRef,
   ads,
   crouching,
-  canRevive,
   onLook,
   onFireChange,
   onToggleAds,
@@ -19,13 +18,11 @@ export default function TouchControls({
   onJump,
   onToggleCrouch,
   onHeal,
-  onRevive,
   onPause,
 }: {
   bridgeRef: React.RefObject<TouchBridge>;
   ads: boolean;
   crouching: boolean;
-  canRevive: boolean;
   onLook: (dx: number, dy: number) => void;
   onFireChange: (down: boolean) => void;
   onToggleAds: () => void;
@@ -33,7 +30,6 @@ export default function TouchControls({
   onJump: () => void;
   onToggleCrouch: () => void;
   onHeal: () => void;
-  onRevive: () => void;
   onPause: () => void;
 }) {
   const stickPointer = useRef<number | null>(null);
@@ -45,7 +41,6 @@ export default function TouchControls({
 
   return (
     <div className="touch-layer">
-      {/* Left Movement Thumbstick */}
       <div
         className="touch-stick"
         onPointerDown={e => {
@@ -88,7 +83,6 @@ export default function TouchControls({
         />
       </div>
 
-      {/* Right Swipe-to-Look Zone */}
       <div
         className="touch-look-zone"
         onPointerDown={e => {
@@ -102,7 +96,7 @@ export default function TouchControls({
           const dy = e.clientY - lookPointer.current.y;
           lookPointer.current.x = e.clientX;
           lookPointer.current.y = e.clientY;
-          onLook(dx * 1.6, dy * 1.6);
+          onLook(dx * 1.65, dy * 1.65);
         }}
         onPointerUp={e => {
           if (lookPointer.current?.id === e.pointerId) lookPointer.current = null;
@@ -112,13 +106,7 @@ export default function TouchControls({
         }}
       />
 
-      {/* Tactical Action Cluster */}
       <div className="touch-actions">
-        {canRevive && (
-          <button type="button" className="touch-btn revive" onPointerDown={onRevive}>
-            CỨU
-          </button>
-        )}
         <button
           type="button"
           className={`touch-btn ${ads ? 'active' : ''}`}
