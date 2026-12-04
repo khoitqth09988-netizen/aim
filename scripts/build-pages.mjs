@@ -18,7 +18,7 @@ const css = (await readFile('src/app/globals.css', 'utf8')).replaceAll("url('/fo
 await writeFile('assets/game.css', css);
 const js = await readFile('assets/game.js');
 const version = createHash('sha256').update(js).update(css).digest('hex').slice(0, 12);
-const sw = (await readFile('public/sw.js', 'utf8')).replace("const CACHE_VERSION = 'v2';", `const CACHE_VERSION = '${version}';`);
+const sw = (await readFile('public/sw.js', 'utf8')).replace(/const CACHE_VERSION = '[^']+';/, `const CACHE_VERSION = '${version}';`);
 await writeFile('sw.js', sw);
 await writeFile('.nojekyll', '');
 await writeFile('index.html', `<!doctype html>

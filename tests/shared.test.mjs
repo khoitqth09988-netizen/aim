@@ -29,6 +29,8 @@ test('all 11 maps (including 10 brand-new maps) have valid non-colliding spawns 
     const spec = ARENA_MAPS[id];
     assert.ok(spec.halfSize >= 24 && spec.halfSize <= 34, `${id} halfSize in expected range`);
     assert.ok(spec.coverBlocks.length >= 7, `${id} has rich tactical cover`);
+    assert.ok(spec.floorPattern.length > 0, `${id} has PBR floorPattern`);
+    assert.ok(spec.cloudIntensity >= 0 && spec.cloudIntensity <= 1, `${id} has valid cloudIntensity`);
 
     // Player spawn must never collide with walls or cover blocks
     const [px, pz] = spec.playerSpawn;

@@ -1,30 +1,30 @@
-# AimForge 4.0 — 11 Đấu Trường Chiến Thuật 3D Offline
+# AimForge 5.0 — 11 Đấu Trường PBR Chân Thực 3D Offline
 
 Game bắn súng góc nhìn thứ nhất (FPS) 3D chạy trực tiếp trong trình duyệt (**Next.js 16 + React 19 + Three.js PBR/HDR**). Thiết kế **100% Offline** — không cần tài khoản, không cần máy chủ, tự động lưu quân hàm và chạy ngoại tuyến nhờ Service Worker.
 
-## Điểm nổi bật phiên bản 4.0
+## Điểm nổi bật phiên bản 5.0 (Remake 11 Map Chân Thực & Siêu Chi Tiết)
 
-### 1. Hệ thống 11 Bản Đồ 3D Độc Lập (Gồm 10 Map Mới!)
-Mỗi bản đồ sở hữu kích thước sàn, sơ đồ công sự, vật liệu PBR, vòm trời Shader (mặt trời/cực quang/sao băng) và kiến trúc 3D riêng biệt:
-1. **Sector 07 — Lõi Hạt Nhân** *(Cân bằng tiêu chuẩn)*
-2. **Phố Đêm Neo-Tokyo** *(MỚI · Đô thị cận chiến CQB)*
-3. **Lò Đúc Nhiệt Hạch** *(MỚI · Công nghiệp plasma hạng nặng)*
-4. **Trạm Băng Bắc Cực** *(MỚI · Tầm xa cực quang rõ nét)*
-5. **Pháo Đài Sa Mạc Helios** *(MỚI · Ban ngày nắng vàng siêu thoáng)*
-6. **Trạm Quỹ Đạo Astra-9** *(MỚI · Không gian vũ trụ & hành tinh vành đai)*
-7. **Thành Trì Đỏ Obsidian** *(MỚI · Đá núi lửa đối xứng cường độ cao)*
-8. **Khu Sinh Quyển Eden** *(MỚI · Vòm rừng tinh thể phát quang sinh học)*
-9. **Cảng Container Titan** *(MỚI · Mê cung 3 làn container & cần cẩu cảng)*
-10. **Đền Thờ Đỉnh Vân Đài** *(MỚI · Thánh đường cẩm thạch giữa biển mây)*
-11. **Ma Trận Lượng Tử VR** *(MỚI · Phòng mô phỏng Aim Lab chuẩn Esports)*
+### 1. Vật Liệu PBR Đa Kênh (`Albedo + Sobel Normal Map + Roughness Map + Contact AO`)
+- Hệ thống sinh kết cấu vật lý thời gian thực cho **9 loại địa hình tự nhiên & công nghiệp**: nhựa đường ướt phản chiếu vũng mưa, băng tuyết đóng mảng, đá lát sa mạc xen cát gió thổi, cẩm thạch trắng vân vàng, thềm đá rêu phong, đá bazan nứt nẻ, bê tông bến cảng có vệt lốp xe, sàn thép dập nổi và sàn sợi carbon phòng mô phỏng.
+- Bóng đổ tiếp xúc mềm (**Contact Ambient Occlusion**) dưới toàn bộ chân công sự, cột trụ và chướng ngại vật giúp vật thể bám chặt mặt đất chân thực.
+- Vòm trời Shader đám mây thể tích (**Volumetric FBM Clouds**), hào quang mặt trời, cực quang Bắc Cực, sao băng và hiệu ứng thời tiết riêng cho từng map (tuyết rơi, tàn lửa lò đúc bay lên, cánh hoa anh đào, đom đóm sinh học).
 
-### 2. Kính Ngắm Quang Học (ADS) Khung Rỗng Trong Suốt & Nhận Diện Địch Tức Thì
-- **Khung kính ngắm Holo rỗng 3D (True Open-Window Reflex Sight)** cho `AEGIS-IX` & `HYDRA-12`: triệt tiêu hoàn toàn hiện tượng thân súng hoặc khối ống ngắm che khuất mục tiêu khi chuột phải.
-- **Ống ngắm quang học toàn màn hình (`2.2× Optic`)** cho `VORTEX-SR`: tự động chuyển sang giao diện thấu kính rộng trong suốt kèm thước đo khoảng cách mục tiêu.
-- **Viền phát quang tương phản cao + Khóa mục tiêu HUD (`Target Lock`)**: hiển thị tên, khoảng cách (mét) và % máu của địch ngay khi tâm ngắm quét trúng.
+### 2. Kiến Trúc & Chi Tiết Cảnh Quan Độc Bản Cho Cả 11 Map
+1. **Sector 07 — Lõi Hạt Nhân**: Giàn mái vòm công nghiệp, đường ống dẫn nhiệt, cột trụ kỹ thuật & lõi phản ứng đa tầng.
+2. **Phố Đêm Neo-Tokyo**: Mặt đường nhựa ướt mưa phản chiếu đèn phố, vạch kẻ đường Shibuya, cột đèn đường đô thị, bảng hiệu Kanji Neon 3D, ki-ốt kính, tòa nhà chọc trời sáng đèn cửa sổ.
+3. **Lò Đúc Nhiệt Hạch**: Hai kênh dung nham nóng chảy có cầu thép bắc ngang, nồi nấu kim loại khổng lồ đổ dòng thép đỏ rực từ trần xưởng, rào chắn công nghiệp.
+4. **Trạm Băng Bắc Cực**: Rặng núi tuyết 3D bao quanh 360°, tháp radar xoay trinh sát, công sự băng tinh thể vát cạnh dưới bầu trời cực quang.
+5. **Pháo Đài Sa Mạc Helios**: Tháp canh quân sự 4 góc có mái che, cọ sa mạc 3D, tháp obelisk đá sa thạch, bao cát chiến thuật xếp lớp.
+6. **Trạm Quỹ Đạo Astra-9**: Cánh pin mặt trời khổng lồ ngoài không gian, tinh vân & hành tinh khí khổng lồ có vành đai nghiêng, trạm trung chuyển hàng hóa vũ trụ.
+7. **Thành Trì Đỏ Obsidian**: Hào dung nham sôi sục bao quanh bệ đài trung tâm kèm 4 cầu đá bazan, 8 đại trụ lửa hắc diện thạch khắc cổ ngữ đỏ rực.
+8. **Khu Sinh Quyển Eden**: Hồ nước ngọc lục bảo gợn sóng kèm cầu vượt, cây cổ thụ phát quang sinh học 3D, mái vòm kính khung lục giác.
+9. **Cảng Container Titan**: Mặt biển đại dương gợn sóng sát mép cầu cảng, cọc neo tàu (bollard), vạch sân đáp trực thăng chữ `H`, container gợn sóng có tay khóa cửa inox & cần cẩu giàn (Gantry Crane) khổng lồ.
+10. **Đền Thờ Đỉnh Vân Đài**: 4 cổng Torii sơn son thếp vàng, tháp chùa 5 tầng phía chân trời, cây hoa anh đào 3D nở rộ, đèn đá cổ truyền (Toro) trên nền cẩm thạch trắng giữa biển mây.
+11. **Ma Trận Lượng Tử VR**: Sàn sợi carbon phản xạ cao, cổng vòm ánh sáng huấn luyện Esports và khối đa diện trung tâm lơ lửng.
 
-### 3. Đồ hoạ 3D Ultra HDR (PBR + UnrealBloom + Rim Lighting)
-- Phản xạ kim loại PBR (`PMREM`), hậu kỳ HDR Bloom, đèn viền tách khối mục tiêu (`Rim Light`), 4 bộ kết cấu sàn dập nổi (`metal`, `stone`, `sand`, `grid`) và 5 phong cách công sự 3D.
+### 3. Kính Ngắm Quang Học (ADS) Khung Rỗng Trong Suốt & Nhận Diện Địch Tức Thì
+- **Khung kính ngắm Holo rỗng 3D (True Open-Window Reflex Sight)** cho `AEGIS-IX` & `HYDRA-12` và **Ống ngắm `2.2× Optic`** cho `VORTEX-SR`.
+- **Viền phát quang tương phản cao + Khóa mục tiêu HUD (`Target Lock`)**.
 
 ## Chạy game tại máy cá nhân
 
@@ -33,14 +33,7 @@ npm install
 npm run dev
 ```
 
-Hoặc chạy bản tối ưu production:
-
-```bash
-npm run build
-npm start
-```
-
-## Kiểm thử & Đóng gói GitHub Pages
+## Kiểm thử & Đóng gói Offline
 
 ```bash
 npm test
