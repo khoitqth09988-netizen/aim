@@ -13,6 +13,13 @@ export type KillFeedEntry = {
   points: number;
 };
 
+export type TargetEnemyReadout = {
+  label: string;
+  hpPercent: number;
+  distanceMeters: number;
+  color: string;
+};
+
 export type HudStats = {
   health: number;
   weapon: WeaponId;
@@ -37,6 +44,7 @@ export type HudStats = {
   airborne: boolean;
   ads: boolean;
   fps: number;
+  targetEnemy: TargetEnemyReadout | null;
 };
 
 export function formatTime(seconds: number): string {
@@ -47,6 +55,7 @@ export function formatTime(seconds: number): string {
 export default function Hud({
   stats,
   settings,
+  mapCode,
   hitState,
   hurtAngleDeg,
   banner,
@@ -56,6 +65,7 @@ export default function Hud({
 }: {
   stats: HudStats;
   settings: GameSettings;
+  mapCode: string;
   hitState: 'none' | 'body' | 'head';
   hurtAngleDeg: number | null;
   banner: string;
@@ -124,7 +134,7 @@ export default function Hud({
         <div className="radar-hud" aria-hidden="true">
           <canvas ref={radarCanvasRef} width={144} height={144} className="radar-canvas" />
           <div className="radar-meta">
-            <span>RADAR SECTOR 07</span>
+            <span>{mapCode}</span>
             {settings.showFps && <b>{stats.fps} FPS</b>}
           </div>
         </div>
@@ -147,10 +157,44 @@ export default function Hud({
         </div>
       )}
 
-      {/* DMR Precision Scope Overlay */}
+      {/* Crystal-Clear DMR Precision Optical Scope Overlay (100% unobstructed center!) */}
       {stats.ads && stats.weapon === 'dmr' && (
         <div className="scope-overlay" aria-hidden="true">
-          <div className="scope-ring" />
+          <div className="scope-ring">
+            <span className="scope-line left" />
+            <span className="scope-line right" />
+            <span className="scope-line top" />
+            <span className="scope-line bottom" />
+            <div className="scope-telemetry left">OPTIC 2.2× · VORTEX-SR</div>
+            <div className="scope-telemetry right">
+              {stats.targetEnemy ? `MỤC TIÊU ${stats.targetEnemy.distanceMeters}M` : 'QUANG HỌC RÕ NÉT'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Open Holo-Reflex Sight Brackets for Rifle & Shotgun ADS */}
+      {stats.ads && stats.weapon !== 'dmr' && (
+        <div className="reflex-ads-brackets" aria-hidden="true">
+          <i className="rb-left" />
+          <i className="rb-right" />
+        </div>
+      )}
+
+      {/* Live Enemy Target Lock Readout when aiming on a bot */}
+      {stats.targetEnemy && (
+        <div
+          className="target-lock-pill"
+          style={{ '--target-color': stats.targetEnemy.color } as React.CSSProperties}
+          aria-hidden="true"
+        >
+          <span>
+            ⌖ {stats.targetEnemy.label} · {stats.targetEnemy.distanceMeters}m
+          </span>
+          <b>{stats.targetEnemy.hpPercent}%</b>
+          <div className="target-mini-hp">
+            <i style={{ width: `${stats.targetEnemy.hpPercent}%` }} />
+          </div>
         </div>
       )}
 
@@ -168,8 +212,8 @@ export default function Hud({
       {/* Center Dynamic Crosshair + Reload Ring */}
       <div
         className={`crosshair style-${settings.crosshairStyle} ${stats.ads ? 'ads' : ''} ${
-          hitState === 'head' ? 'headshot' : hitState === 'body' ? 'hit' : ''
-        }`}
+          stats.targetEnemy ? 'locked' : ''
+        } ${hitState === 'head' ? 'headshot' : hitState === 'body' ? 'hit' : ''}`}
         style={{ '--ch-color': settings.crosshairColor } as React.CSSProperties}
       >
         <span />
@@ -297,7 +341,7 @@ export default function Hud({
             {stats.reloading
               ? 'ĐANG NẠP ĐẠN...'
               : stats.ads
-                ? 'CHẾ ĐỘ NGẮM QUANG HỌC (ADS)'
+                ? 'NGẮM QUANG HỌC SẮC NÉT (ADS)'
                 : '[R] NẠP ĐẠN · [CHUỘT PHẢI] NGẮM'}
           </div>
         </div>

@@ -1,27 +1,30 @@
-# AimForge 3.0 — Đấu Trường Chiến Thuật 3D Offline
+# AimForge 4.0 — 11 Đấu Trường Chiến Thuật 3D Offline
 
-Game bắn súng góc nhìn thứ nhất (FPS) 3D chạy trực tiếp trong trình duyệt (**Next.js 16 + React 19 + Three.js PBR/HDR**). Thiết kế **100% Offline** — không cần tài khoản, không cần kết nối máy chủ, tự động lưu quân hàm và chạy ngoại tuyến nhờ Service Worker.
+Game bắn súng góc nhìn thứ nhất (FPS) 3D chạy trực tiếp trong trình duyệt (**Next.js 16 + React 19 + Three.js PBR/HDR**). Thiết kế **100% Offline** — không cần tài khoản, không cần máy chủ, tự động lưu quân hàm và chạy ngoại tuyến nhờ Service Worker.
 
-## Điểm nổi bật phiên bản 3.0
+## Điểm nổi bật phiên bản 4.0
 
-### Đồ hoạ 3D Thế hệ mới (PBR + HDR Bloom)
-- **Hậu kỳ HDR UnrealBloom & Phản xạ môi trường PBR (`PMREM`)**: Vũ khí kim loại, ống ngắm quang học, giáp robot, vệt đạn năng lượng và lõi lò phản ứng phát sáng chân thực.
-- **Vật liệu & Kết cấu sinh thủ tục (Procedural PBR Textures)**: Sàn thép chiến thuật dập nổi (`bumpMap`), tường giáp nhiều lớp, vòm trời Shader khí quyển, hạt bụi năng lượng lơ lửng, vỏ đạn đồng văng xoay 3D, tia lửa chớp đầu nòng và sóng xung kích khi tiêu diệt mục tiêu.
-- **3 Bối cảnh ánh sáng chuyển đổi tức thì**:
-  - **Đêm Ngọc Lục (`Sector 07`)**
-  - **Hoàng Hôn Lò Phản Ứng (`Solar Foundry`)**
-  - **Phòng Thí Nghiệm Băng Giá (`Cryo Lab`)**
-- **3 Mức cấu hình đồ hoạ**: `Siêu cấp (HDR Bloom + Bóng 2K)` · `Cao (Sắc nét)` · `Tối ưu FPS (Máy yếu)`.
+### 1. Hệ thống 11 Bản Đồ 3D Độc Lập (Gồm 10 Map Mới!)
+Mỗi bản đồ sở hữu kích thước sàn, sơ đồ công sự, vật liệu PBR, vòm trời Shader (mặt trời/cực quang/sao băng) và kiến trúc 3D riêng biệt:
+1. **Sector 07 — Lõi Hạt Nhân** *(Cân bằng tiêu chuẩn)*
+2. **Phố Đêm Neo-Tokyo** *(MỚI · Đô thị cận chiến CQB)*
+3. **Lò Đúc Nhiệt Hạch** *(MỚI · Công nghiệp plasma hạng nặng)*
+4. **Trạm Băng Bắc Cực** *(MỚI · Tầm xa cực quang rõ nét)*
+5. **Pháo Đài Sa Mạc Helios** *(MỚI · Ban ngày nắng vàng siêu thoáng)*
+6. **Trạm Quỹ Đạo Astra-9** *(MỚI · Không gian vũ trụ & hành tinh vành đai)*
+7. **Thành Trì Đỏ Obsidian** *(MỚI · Đá núi lửa đối xứng cường độ cao)*
+8. **Khu Sinh Quyển Eden** *(MỚI · Vòm rừng tinh thể phát quang sinh học)*
+9. **Cảng Container Titan** *(MỚI · Mê cung 3 làn container & cần cẩu cảng)*
+10. **Đền Thờ Đỉnh Vân Đài** *(MỚI · Thánh đường cẩm thạch giữa biển mây)*
+11. **Ma Trận Lượng Tử VR** *(MỚI · Phòng mô phỏng Aim Lab chuẩn Esports)*
 
-### Giao diện Chiến thuật & Chế độ Chơi Offline
-- **3 Chế độ chơi ngoại tuyến**:
-  1. **Chiến dịch Đợt sóng (`Wave`)**: Đối đầu các đợt tấn công tăng dần với 3 chủng loại AI (*Striker*, *Rusher*, *Boss Titan*).
-  2. **Đua điểm 90 Giây (`Time Attack`)**: Thử thách phản xạ tốc độ cao và nhân điểm chuỗi hạ gục liên hoàn (`Combo Streak`).
-  3. **Huấn luyện Tự do (`Endless`)**: Luyện tâm ngắm và vũ khí không giới hạn thời gian.
-- **Hệ thống Quân hàm & Hồ sơ Đặc vụ**: Tích lũy XP sau mỗi trận, thăng cấp (`Level` & danh hiệu quân hàm), lưu kỷ lục điểm số và lịch sử chiến đấu ngay trên thiết bị.
-- **HUD Mũ tác chiến hiện đại**:
-  - Vòng báo hướng sát thương đỏ (`Directional Damage Arc`), vòng tiến trình nạp đạn quanh tâm ngắm, bảng `Kill Feed` thời gian thực, số sát thương nổi 3D, thanh giáp phân đoạn và Radar quét mục tiêu 60fps.
-- **Kho 3 vũ khí (`Phím 1 · 2 · 3`)**: `AEGIS-IX` (Trường xung kích), `HYDRA-12` (Shotgun 7 mảnh), `VORTEX-SR` (Bắn tỉa quang học ADS).
+### 2. Kính Ngắm Quang Học (ADS) Khung Rỗng Trong Suốt & Nhận Diện Địch Tức Thì
+- **Khung kính ngắm Holo rỗng 3D (True Open-Window Reflex Sight)** cho `AEGIS-IX` & `HYDRA-12`: triệt tiêu hoàn toàn hiện tượng thân súng hoặc khối ống ngắm che khuất mục tiêu khi chuột phải.
+- **Ống ngắm quang học toàn màn hình (`2.2× Optic`)** cho `VORTEX-SR`: tự động chuyển sang giao diện thấu kính rộng trong suốt kèm thước đo khoảng cách mục tiêu.
+- **Viền phát quang tương phản cao + Khóa mục tiêu HUD (`Target Lock`)**: hiển thị tên, khoảng cách (mét) và % máu của địch ngay khi tâm ngắm quét trúng.
+
+### 3. Đồ hoạ 3D Ultra HDR (PBR + UnrealBloom + Rim Lighting)
+- Phản xạ kim loại PBR (`PMREM`), hậu kỳ HDR Bloom, đèn viền tách khối mục tiêu (`Rim Light`), 4 bộ kết cấu sàn dập nổi (`metal`, `stone`, `sand`, `grid`) và 5 phong cách công sự 3D.
 
 ## Chạy game tại máy cá nhân
 
@@ -30,35 +33,14 @@ npm install
 npm run dev
 ```
 
-Hoặc chạy bản tối ưu production (hỗ trợ lưu đệm ngoại tuyến qua Service Worker):
+Hoặc chạy bản tối ưu production:
 
 ```bash
 npm run build
 npm start
 ```
 
-## Điều khiển
-
-| Phím / Thao tác | Chức năng |
-| --- | --- |
-| **W A S D** + **Shift** | Di chuyển & Chạy nước rút |
-| **Space** / **Ctrl (hoặc C)** | Nhảy / Ngồi nấp sau vật cản thấp |
-| **Chuột trái** / **Chuột phải** | Bắn / Ngắm quang học (ADS) |
-| **1 · 2 · 3** (hoặc cuộn chuột) | Đổi vũ khí nhanh |
-| **R** / **Q** | Nạp đạn / Dùng bộ cứu thương (+35 HP) |
-| **Esc** | Tạm dừng trận đấu |
-
-*(Trên điện thoại / máy tính bảng, có thể bật bộ **Điều khiển cảm ứng ảo** ngay ở màn hình chào mừng hoặc trong phần Cài đặt).*
-
-## Xuất bản GitHub Pages
-
-```bash
-npm run build:pages
-```
-
-Các file `index.html`, `assets/`, `sw.js` và `.nojekyll` ở gốc repository sẵn sàng xuất bản tĩnh lên GitHub Pages và chạy offline hoàn toàn sau lần tải đầu tiên.
-
-## Kiểm thử
+## Kiểm thử & Đóng gói GitHub Pages
 
 ```bash
 npm test

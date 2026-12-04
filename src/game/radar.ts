@@ -1,4 +1,4 @@
-import { ARENA_HALF, COVER_BLOCKS } from '../shared/arena.ts';
+import { ARENA_HALF, COVER_BLOCKS, type CoverBlock } from '../shared/arena.ts';
 import type { BotKind, PickupData } from '../shared/bots.ts';
 
 export type RadarEntity = {
@@ -16,12 +16,14 @@ export function renderRadar(
   pickups: readonly PickupData[],
   accentColor = '#69f7c6',
   timeSec = 0,
+  coverBlocks: readonly CoverBlock[] = COVER_BLOCKS,
+  arenaHalf = ARENA_HALF,
 ): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const size = canvas.width;
   const half = size / 2;
-  const scale = (half - 12) / (ARENA_HALF + 2);
+  const scale = (half - 12) / (arenaHalf + 2);
 
   ctx.clearRect(0, 0, size, size);
 
@@ -30,17 +32,17 @@ export function renderRadar(
   ctx.beginPath();
   ctx.arc(half, half, half - 3, 0, Math.PI * 2);
   const bg = ctx.createRadialGradient(half, half, 8, half, half, half - 3);
-  bg.addColorStop(0, 'rgba(10, 26, 24, 0.9)');
-  bg.addColorStop(1, 'rgba(5, 14, 15, 0.94)');
+  bg.addColorStop(0, 'rgba(10, 26, 28, 0.92)');
+  bg.addColorStop(1, 'rgba(5, 13, 16, 0.96)');
   ctx.fillStyle = bg;
   ctx.fill();
   ctx.lineWidth = 1.6;
-  ctx.strokeStyle = 'rgba(185, 248, 213, 0.36)';
+  ctx.strokeStyle = 'rgba(185, 248, 224, 0.38)';
   ctx.stroke();
   ctx.clip();
 
   // Concentric range rings + crosshairs
-  ctx.strokeStyle = 'rgba(185, 248, 213, 0.09)';
+  ctx.strokeStyle = 'rgba(185, 248, 224, 0.09)';
   ctx.lineWidth = 1;
   for (const r of [half * 0.35, half * 0.68]) {
     ctx.beginPath();
@@ -55,10 +57,10 @@ export function renderRadar(
   ctx.stroke();
 
   // Subtle rotating radar sweep
-  const sweepAngle = (timeSec * 1.8) % (Math.PI * 2);
+  const sweepAngle = (timeSec * 1.9) % (Math.PI * 2);
   ctx.beginPath();
   ctx.moveTo(half, half);
-  ctx.arc(half, half, half, sweepAngle, sweepAngle + 0.42);
+  ctx.arc(half, half, half, sweepAngle, sweepAngle + 0.44);
   ctx.closePath();
   ctx.fillStyle = 'rgba(105, 247, 198, 0.08)';
   ctx.fill();
@@ -73,15 +75,15 @@ export function renderRadar(
     (wz - selfZ) * scale,
   ];
 
-  const [bx, bz] = toLocal(-ARENA_HALF, -ARENA_HALF);
-  const arenaSpan = ARENA_HALF * 2 * scale;
-  ctx.strokeStyle = 'rgba(143, 255, 225, 0.24)';
-  ctx.lineWidth = 1.2;
+  const [bx, bz] = toLocal(-arenaHalf, -arenaHalf);
+  const arenaSpan = arenaHalf * 2 * scale;
+  ctx.strokeStyle = 'rgba(165, 245, 232, 0.28)';
+  ctx.lineWidth = 1.3;
   ctx.strokeRect(bx, bz, arenaSpan, arenaSpan);
 
-  // Tactical Cover Bunkers
-  ctx.fillStyle = 'rgba(155, 185, 174, 0.36)';
-  for (const c of COVER_BLOCKS) {
+  // Map Cover Bunkers
+  ctx.fillStyle = 'rgba(170, 200, 195, 0.4)';
+  for (const c of coverBlocks) {
     const [cx, cz] = toLocal(c.x - c.w / 2, c.z - c.d / 2);
     ctx.fillRect(cx, cz, c.w * scale, c.d * scale);
   }
@@ -90,7 +92,7 @@ export function renderRadar(
   for (const p of pickups) {
     const [px, pz] = toLocal(p.x, p.z);
     ctx.fillStyle = p.kind === 'medkit' ? '#7effbf' : '#7ce2ff';
-    ctx.fillRect(px - 2.4, pz - 2.4, 4.8, 4.8);
+    ctx.fillRect(px - 2.5, pz - 2.5, 5.0, 5.0);
   }
 
   // Active Bots with outer pulse halo for Titans
@@ -98,15 +100,15 @@ export function renderRadar(
     const [ex, ez] = toLocal(b.x, b.z);
     if (b.kind === 'heavy') {
       ctx.beginPath();
-      ctx.arc(ex, ez, 6.8, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 59, 127, 0.26)';
+      ctx.arc(ex, ez, 7.0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 46, 126, 0.3)';
       ctx.fill();
     }
     ctx.beginPath();
-    const radius = b.kind === 'heavy' ? 4.4 : b.kind === 'rusher' ? 3.0 : 3.5;
+    const radius = b.kind === 'heavy' ? 4.5 : b.kind === 'rusher' ? 3.2 : 3.6;
     ctx.arc(ex, ez, radius, 0, Math.PI * 2);
     ctx.fillStyle =
-      b.kind === 'heavy' ? '#ff3b7f' : b.kind === 'rusher' ? '#ffdd4a' : '#ff7b47';
+      b.kind === 'heavy' ? '#ff2e7e' : b.kind === 'rusher' ? '#ffe03d' : '#ff6b35';
     ctx.fill();
   }
 
@@ -117,15 +119,15 @@ export function renderRadar(
   ctx.moveTo(half, half);
   ctx.arc(half, half, half * 0.72, -Math.PI / 2 - 0.5, -Math.PI / 2 + 0.5);
   ctx.closePath();
-  ctx.fillStyle = 'rgba(185, 248, 213, 0.12)';
+  ctx.fillStyle = 'rgba(195, 250, 232, 0.13)';
   ctx.fill();
 
   // Player Arrowhead
   ctx.beginPath();
-  ctx.moveTo(half, half - 5);
-  ctx.lineTo(half + 4, half + 4);
+  ctx.moveTo(half, half - 5.5);
+  ctx.lineTo(half + 4.2, half + 4.2);
   ctx.lineTo(half, half + 2);
-  ctx.lineTo(half - 4, half + 4);
+  ctx.lineTo(half - 4.2, half + 4.2);
   ctx.closePath();
   ctx.fillStyle = accentColor;
   ctx.fill();

@@ -1,4 +1,5 @@
 import { isArenaTheme, type ArenaTheme } from '../shared/bots.ts';
+import { isMapId, type MapId } from '../shared/maps.ts';
 
 export type CrosshairStyle = 'cross' | 'dot' | 'circle';
 export type GraphicsQuality = 'ultra' | 'high' | 'low';
@@ -13,6 +14,8 @@ export type GameSettings = {
   crosshairColor: string;
   quality: GraphicsQuality;
   theme: ArenaTheme;
+  mapId: MapId;
+  enemyHighlight: boolean;
   showMinimap: boolean;
   showDamageNumbers: boolean;
   showFps: boolean;
@@ -31,13 +34,15 @@ export const CROSSHAIR_COLORS: readonly { value: string; label: string }[] = [
 export const DEFAULT_SETTINGS: GameSettings = {
   agentName: 'ĐẶC VỤ 01',
   sensitivity: 1.0,
-  fov: 74,
+  fov: 76,
   volume: 0.78,
   muted: false,
   crosshairStyle: 'cross',
   crosshairColor: '#b9f8d5',
   quality: 'ultra',
   theme: 'cyber',
+  mapId: 'sector07',
+  enemyHighlight: true,
   showMinimap: true,
   showDamageNumbers: true,
   showFps: true,
@@ -64,6 +69,7 @@ export function sanitizeSettings(raw: unknown): GameSettings {
       ? input.quality
       : DEFAULT_SETTINGS.quality;
   const theme: ArenaTheme = isArenaTheme(input.theme) ? input.theme : DEFAULT_SETTINGS.theme;
+  const mapId: MapId = isMapId(input.mapId) ? input.mapId : DEFAULT_SETTINGS.mapId;
   const color =
     typeof input.crosshairColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(input.crosshairColor)
       ? input.crosshairColor
@@ -81,14 +87,22 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     crosshairColor: color,
     quality,
     theme,
-    showMinimap: typeof input.showMinimap === 'boolean' ? input.showMinimap : DEFAULT_SETTINGS.showMinimap,
+    mapId,
+    enemyHighlight:
+      typeof input.enemyHighlight === 'boolean'
+        ? input.enemyHighlight
+        : DEFAULT_SETTINGS.enemyHighlight,
+    showMinimap:
+      typeof input.showMinimap === 'boolean' ? input.showMinimap : DEFAULT_SETTINGS.showMinimap,
     showDamageNumbers:
       typeof input.showDamageNumbers === 'boolean'
         ? input.showDamageNumbers
         : DEFAULT_SETTINGS.showDamageNumbers,
     showFps: typeof input.showFps === 'boolean' ? input.showFps : DEFAULT_SETTINGS.showFps,
     touchControls:
-      typeof input.touchControls === 'boolean' ? input.touchControls : DEFAULT_SETTINGS.touchControls,
+      typeof input.touchControls === 'boolean'
+        ? input.touchControls
+        : DEFAULT_SETTINGS.touchControls,
   };
 }
 

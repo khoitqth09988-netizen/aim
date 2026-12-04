@@ -1,6 +1,7 @@
 import { isDifficulty, isGameMode, type Difficulty, type GameMode } from '../shared/bots.ts';
+import { isMapId, type MapId } from '../shared/maps.ts';
 
-export type { Difficulty, GameMode };
+export type { Difficulty, GameMode, MapId };
 
 export type Score = {
   name: string;
@@ -12,6 +13,7 @@ export type Score = {
   maxStreak?: number;
   wave?: number;
   mode?: GameMode;
+  mapId?: MapId;
   time: number;
   difficulty: Difficulty;
   date: string;
@@ -108,6 +110,9 @@ export function isScore(value: unknown): value is Score {
   if (score.mode !== undefined && !isGameMode(score.mode)) {
     return false;
   }
+  if (score.mapId !== undefined && !isMapId(score.mapId)) {
+    return false;
+  }
   return true;
 }
 
@@ -117,7 +122,7 @@ export function sortScores(scores: Score[]): Score[] {
       (b.points ?? b.kills * 100) - (a.points ?? a.kills * 100) ||
       b.kills - a.kills ||
       (b.wave ?? 0) - (a.wave ?? 0) ||
-      b.hits / Math.max(1, b.shots) - a.hits / Math.max(1, a.shots) ||
+      b.hits / Math.max(1, b.shots) - a.hits / Math.max(1, b.shots) ||
       a.time - b.time,
   );
 }
@@ -126,12 +131,14 @@ const RANK_TITLES = [
   { minLevel: 1, title: 'TÂN BINH CHIẾN THUẬT' },
   { minLevel: 4, title: 'ĐẶC VỤ TIỀN PHONG' },
   { minLevel: 8, title: 'XẠ THỦ TINH NHUỆ' },
-  { minLevel: 14, title: 'CHỈ HUY SECTOR 07' },
+  { minLevel: 14, title: 'CHỈ HUY CHIẾN TRƯỜNG' },
   { minLevel: 22, title: 'BẬC THẦY TÂM NGẮM' },
   { minLevel: 32, title: 'HUYỀN THOẠI AIMFORGE' },
 ];
 
-export function computeMatchXp(score: Pick<Score, 'kills' | 'headshots' | 'wave' | 'difficulty'>): number {
+export function computeMatchXp(
+  score: Pick<Score, 'kills' | 'headshots' | 'wave' | 'difficulty'>,
+): number {
   const diffBonus = score.difficulty === 'hard' ? 1.35 : score.difficulty === 'easy' ? 0.85 : 1.0;
   const raw =
     score.kills * 28 + (score.headshots ?? 0) * 18 + Math.max(0, (score.wave ?? 1) - 1) * 55;
@@ -158,7 +165,6 @@ export function computeCareerProfile(scores: readonly Score[]): CareerProfile {
     if ((s.wave ?? 1) > bestWave) bestWave = s.wave ?? 1;
   }
 
-  // Smooth progressive XP curve: Level L needs 450 + (L-1)*180 XP
   let level = 1;
   let remainingXp = totalXp;
   let needed = 450;

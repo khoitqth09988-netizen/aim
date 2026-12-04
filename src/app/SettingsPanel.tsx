@@ -8,7 +8,7 @@ import {
   type GameSettings,
   type GraphicsQuality,
 } from '@/lib/settings';
-import { ARENA_THEMES, type ArenaTheme } from '@/shared/bots';
+import { ARENA_MAPS, MAP_ORDER } from '@/shared/maps';
 
 export default function SettingsPanel({
   settings,
@@ -34,9 +34,9 @@ export default function SettingsPanel({
       >
         <div className="modal-header">
           <div>
-            <span className="modal-eyebrow">CẤU HÌNH HỆ THỐNG · OFFLINE ENGINE 3.0</span>
+            <span className="modal-eyebrow">CẤU HÌNH HỆ THỐNG · OFFLINE HDR ENGINE 4.0</span>
             <h2>
-              <Sliders size={22} /> ĐỒ HOẠ &amp; ĐIỀU KHIỂN
+              <Sliders size={22} /> ĐỒ HOẠ, BẢN ĐỒ &amp; ĐIỀU KHIỂN
             </h2>
           </div>
           <button className="icon-close" onClick={onClose} aria-label="Đóng">
@@ -48,35 +48,29 @@ export default function SettingsPanel({
           {/* Column 1: Graphics & Environment */}
           <div className="settings-section">
             <div className="section-label">
-              <Monitor size={14} /> ĐỒ HOẠ 3D &amp; BỐI CẢNH
+              <Monitor size={14} /> ĐỒ HOẠ 3D &amp; BẢN ĐỒ
             </div>
 
-            <div className="settings-field">
-              <span>BỐI CẢNH ÁNH SÁNG ĐẤU TRƯỜNG</span>
-              <div className="theme-cards">
-                {(['cyber', 'solar', 'cryo'] as ArenaTheme[]).map(id => {
-                  const t = ARENA_THEMES[id];
+            <label className="settings-field">
+              <span>BẢN ĐỒ ĐẤU TRƯỜNG (11 MAP)</span>
+              <select
+                className="tactical-select"
+                value={settings.mapId}
+                onChange={e => patch({ mapId: e.target.value as GameSettings['mapId'] })}
+              >
+                {MAP_ORDER.map(id => {
+                  const m = ARENA_MAPS[id];
                   return (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`theme-choice ${settings.theme === id ? 'active' : ''}`}
-                      onClick={() => patch({ theme: id })}
-                    >
-                      <i
-                        style={{
-                          background: `linear-gradient(135deg, ${t.skyHorizon}, ${t.accentColor})`,
-                        }}
-                      />
-                      <b>{t.shortLabel}</b>
-                    </button>
+                    <option key={id} value={id}>
+                      #{String(m.index).padStart(2, '0')} — {m.name} {m.isNew ? '(MỚI)' : ''}
+                    </option>
                   );
                 })}
-              </div>
-            </div>
+              </select>
+            </label>
 
             <div className="settings-field">
-              <span>CHẤT LƯỢNG KẾT XUẤT (GRAPHICS PRESET)</span>
+              <span>CHẤT LƯỢNG ĐỒ HOẠ (GRAPHICS PRESET)</span>
               <div className="segmented-row">
                 {(
                   [
@@ -112,6 +106,14 @@ export default function SettingsPanel({
             </label>
 
             <div className="settings-toggles">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={settings.enemyHighlight}
+                  onChange={e => patch({ enemyHighlight: e.target.checked })}
+                />
+                <span>VIỀN PHÁT QUANG NỔI BẬT MỤC TIÊU ĐỊCH (DỄ NHÌN TẦM XA)</span>
+              </label>
               <label>
                 <input
                   type="checkbox"
