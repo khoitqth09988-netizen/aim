@@ -1,5 +1,5 @@
 // The static build replaces this version when its assets change.
-const CACHE_VERSION = 'v2';
+const CACHE_VERSION = 'v5';
 const scope = self.registration.scope;
 const CACHE = `aimforge-offline-${encodeURIComponent(scope)}-${CACHE_VERSION}`;
 self.addEventListener('install', event => {

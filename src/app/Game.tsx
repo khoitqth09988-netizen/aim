@@ -1418,9 +1418,9 @@ export default function Game() {
           <div>
             <div className="brand-name">
               AIM<span>FORGE</span>
-              <i>4.0</i>
+              <i>5.0</i>
             </div>
-            <div className="brand-sub">11 MAPS OFFLINE · ULTRA HDR ENGINE</div>
+            <div className="brand-sub">11 REALISTIC PBR MAPS · ULTRA HDR ENGINE</div>
           </div>
         </div>
 
@@ -1918,7 +1918,7 @@ export default function Game() {
           <span>ÂM THANH 3D TỔNG HỢP</span>
           <i />
           <b>
-            <Flame size={13} /> <Zap size={13} /> AIMFORGE 4.0 · 11 MAPS
+            <Flame size={13} /> <Zap size={13} /> AIMFORGE 5.0 · 11 MAPS PBR
           </b>
         </div>
       </footer>

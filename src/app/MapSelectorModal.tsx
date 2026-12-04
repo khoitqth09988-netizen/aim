@@ -27,18 +27,71 @@ export function MapBlueprintSvg({
         y={2}
         width={size - 4}
         height={size - 4}
-        fill={spec.skyTop}
+        fill={spec.floorBase}
+        fillOpacity={0.34}
         stroke={spec.accentColor}
-        strokeOpacity={0.45}
+        strokeOpacity={0.55}
         strokeWidth={1.2}
       />
+      {/* Biome Terrain Channels / Pools */}
+      {spec.id === 'solar_foundry' && (
+        <>
+          <rect
+            x={4}
+            y={toSvg(-13.7)}
+            width={size - 8}
+            height={scaleLen(3.4)}
+            fill="#ff5918"
+            fillOpacity={0.42}
+          />
+          <rect
+            x={4}
+            y={toSvg(10.3)}
+            width={size - 8}
+            height={scaleLen(3.4)}
+            fill="#ff5918"
+            fillOpacity={0.42}
+          />
+        </>
+      )}
+      {spec.id === 'emerald_jungle' && (
+        <>
+          <rect
+            x={toSvg(-24)}
+            y={toSvg(-8)}
+            width={scaleLen(8)}
+            height={scaleLen(16)}
+            fill="#1f9a88"
+            fillOpacity={0.45}
+          />
+          <rect
+            x={toSvg(16)}
+            y={toSvg(-8)}
+            width={scaleLen(8)}
+            height={scaleLen(16)}
+            fill="#1f9a88"
+            fillOpacity={0.45}
+          />
+        </>
+      )}
+      {spec.id === 'crimson_citadel' && (
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={scaleLen(7.2)}
+          fill="none"
+          stroke="#ff4229"
+          strokeOpacity={0.55}
+          strokeWidth={scaleLen(2.2)}
+        />
+      )}
       <line
         x1={size / 2}
         y1={4}
         x2={size / 2}
         y2={size - 4}
         stroke={spec.accentColor}
-        strokeOpacity={0.14}
+        strokeOpacity={0.18}
         strokeWidth={1}
       />
       <line
@@ -47,7 +100,7 @@ export function MapBlueprintSvg({
         x2={size - 4}
         y2={size / 2}
         stroke={spec.accentColor}
-        strokeOpacity={0.14}
+        strokeOpacity={0.18}
         strokeWidth={1}
       />
       <circle
@@ -56,7 +109,7 @@ export function MapBlueprintSvg({
         r={scaleLen(4.6)}
         fill="none"
         stroke={spec.accentColor}
-        strokeOpacity={0.5}
+        strokeOpacity={0.55}
         strokeWidth={1}
       />
       {spec.coverBlocks.map((b, idx) => (
@@ -67,7 +120,7 @@ export function MapBlueprintSvg({
           width={Math.max(2, scaleLen(b.w))}
           height={Math.max(2, scaleLen(b.d))}
           fill={b.h <= 1.6 ? spec.secondaryAccent : spec.accentColor}
-          fillOpacity={b.h <= 1.6 ? 0.55 : 0.78}
+          fillOpacity={b.h <= 1.6 ? 0.62 : 0.85}
         />
       ))}
       <circle
@@ -103,7 +156,7 @@ export default function MapSelectorModal({
         <div className="modal-header">
           <div>
             <span className="modal-eyebrow">
-              HỆ THỐNG ĐỊA HÌNH CHIẾN THUẬT · 11 ĐẤU TRƯỜNG (10 MAP MỚI)
+              ĐỒ HỌA PBR CHÂN THỰC · 11 BẢN ĐỒ CHI TIẾT CAO (NORMAL + ROUGHNESS + AO)
             </span>
             <h2>
               <MapIcon size={22} /> CHỌN BẢN ĐỒ XUẤT KÍCH
@@ -139,11 +192,9 @@ export default function MapSelectorModal({
                     <span className="map-code">
                       #{String(m.index).padStart(2, '0')} · {m.code}
                     </span>
-                    {m.isNew && (
-                      <em className="new-map-badge">
-                        <Sparkles size={10} /> MỚI
-                      </em>
-                    )}
+                    <em className="new-map-badge">
+                      <Sparkles size={10} /> PBR HD
+                    </em>
                   </div>
                   <b>{m.name}</b>
                   <small className="map-tag">{m.combatTag}</small>
@@ -164,7 +215,7 @@ export default function MapSelectorModal({
             <Compass size={16} />
             <span>
               ĐANG CHỌN: <strong>{current.name}</strong> ({current.halfSize * 2}×
-              {current.halfSize * 2}m · {current.coverBlocks.length} công sự chắn đạn)
+              {current.halfSize * 2}m · {current.coverBlocks.length} công sự chi tiết)
             </span>
           </div>
           <button type="button" className="tactical-btn primary" onClick={onClose}>

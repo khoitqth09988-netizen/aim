@@ -15,10 +15,13 @@ import {
 import { ARENA_MAPS, type ArenaMapSpec, type MapId } from '../shared/maps.ts';
 import type { HitboxZone, WeaponId } from '../shared/weapons.ts';
 import type { GraphicsQuality } from '../lib/settings.ts';
+import { buildDetailedArenaMap, type BuiltMapRuntime } from './mapBuilder.ts';
 import {
   createCoverLibrary,
   createFloorLibrary,
   createSkyDomeMaterial,
+  createSkyscraperFacadeTexture,
+  createSoftAoTexture,
   createWallTextureSet,
 } from './textures.ts';
 
@@ -126,12 +129,12 @@ export function createArenaWorld(mount: HTMLElement) {
   const fog = new THREE.FogExp2(activeMapSpec.fogColor, activeMapSpec.fogDensity);
   scene.fog = fog;
 
-  // PBR Image-Based Lighting environment for metallic weapons, optics & bot armor
+  // PBR Image-Based Lighting environment for realistic specular reflections on wet asphalt, marble & steel
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envRoom = new RoomEnvironment();
   const envRT = pmrem.fromScene(envRoom, 0.04);
   scene.environment = envRT.texture;
-  scene.environmentIntensity = 0.78;
+  scene.environmentIntensity = 0.85;
   envRoom.dispose();
   pmrem.dispose();
 
@@ -139,7 +142,7 @@ export function createArenaWorld(mount: HTMLElement) {
     76,
     mount.clientWidth / mount.clientHeight,
     0.06,
-    180,
+    220,
   );
   camera.position.set(0, 1.7, 22.5);
   camera.rotation.order = 'YXZ';
@@ -150,7 +153,7 @@ export function createArenaWorld(mount: HTMLElement) {
   const renderPass = new RenderPass(scene, camera);
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(mount.clientWidth, mount.clientHeight),
-    0.34,
+    0.33,
     0.32,
     0.86,
   );
@@ -163,8 +166,8 @@ export function createArenaWorld(mount: HTMLElement) {
 
   let currentQuality: GraphicsQuality = 'ultra';
 
-  // Atmospheric Sky Dome with Solar Disc, Aurora & Stars
-  const skyGeo = new THREE.SphereGeometry(138, 36, 24);
+  // Atmospheric Sky Dome with Volumetric Clouds, Sun Corona, Aurora & Stars
+  const skyGeo = new THREE.SphereGeometry(165, 36, 24);
   const skyMat = createSkyDomeMaterial(
     activeMapSpec.skyTop,
     activeMapSpec.skyHorizon,
@@ -173,7 +176,7 @@ export function createArenaWorld(mount: HTMLElement) {
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
   scene.add(skyDome);
 
-  // Scene Lighting: Hemisphere + Shadow Sun + Opposite Rim Fill Light + Center Core Light
+  // Multi-source PBR Lighting: Sky/Ground Hemisphere + Soft-Shadow Sun + Rim Fill + Core PointLight
   const hemi = new THREE.HemisphereLight(
     activeMapSpec.hemiSky,
     activeMapSpec.hemiGround,
@@ -185,22 +188,21 @@ export function createArenaWorld(mount: HTMLElement) {
   sun.position.set(...activeMapSpec.sunPos);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -38;
-  sun.shadow.camera.right = 38;
-  sun.shadow.camera.top = 38;
-  sun.shadow.camera.bottom = -38;
+  sun.shadow.camera.left = -40;
+  sun.shadow.camera.right = 40;
+  sun.shadow.camera.top = 40;
+  sun.shadow.camera.bottom = -40;
   sun.shadow.camera.near = 4;
-  sun.shadow.camera.far = 110;
+  sun.shadow.camera.far = 120;
   sun.shadow.normalBias = 0.035;
   scene.add(sun);
 
-  // Back-Rim light ensures enemies NEVER fall into dark unlit shadow silhouettes
   const rimLight = new THREE.DirectionalLight('#d8f3ff', 1.15);
   rimLight.position.set(18, 16, -24);
   scene.add(rimLight);
 
-  const centerLight = new THREE.PointLight(activeMapSpec.accentColor, 2.3, 26);
-  centerLight.position.set(0, 2.4, 0);
+  const centerLight = new THREE.PointLight(activeMapSpec.accentColor, 2.4, 28);
+  centerLight.position.set(0, 2.5, 0);
   scene.add(centerLight);
 
   const permanentMaterials: THREE.Material[] = [skyMat];
@@ -211,11 +213,22 @@ export function createArenaWorld(mount: HTMLElement) {
   const floorLib = createFloorLibrary(maxAniso);
   const wallTex = createWallTextureSet(maxAniso);
   const coverLib = createCoverLibrary(maxAniso);
+  const aoShadowTex = createSoftAoTexture();
+  const facadeTex = createSkyscraperFacadeTexture();
 
-  for (const pair of Object.values(floorLib)) {
-    permanentTextures.push(pair.map, pair.bumpMap);
+  for (const surf of Object.values(floorLib)) {
+    permanentTextures.push(surf.map, surf.normalMap, surf.roughnessMap);
   }
-  permanentTextures.push(wallTex.map, wallTex.bumpMap, ...Object.values(coverLib));
+  permanentTextures.push(
+    wallTex.map,
+    wallTex.normalMap,
+    wallTex.roughnessMap,
+    aoShadowTex,
+    facadeTex,
+  );
+  for (const cov of Object.values(coverLib)) {
+    permanentTextures.push(cov.map, cov.normalMap);
+  }
 
   const permMat = (color: string, extra: THREE.MeshStandardMaterialParameters = {}) => {
     const m = new THREE.MeshStandardMaterial({ color, roughness: 0.7, ...extra });
@@ -224,26 +237,30 @@ export function createArenaWorld(mount: HTMLElement) {
   };
 
   const groundMat = permMat(activeMapSpec.floorBase, {
-    map: floorLib.metal.map,
-    bumpMap: floorLib.metal.bumpMap,
-    bumpScale: 0.035,
-    metalness: 0.34,
-    roughness: 0.56,
+    map: floorLib.industrial_steel.map,
+    normalMap: floorLib.industrial_steel.normalMap,
+    roughnessMap: floorLib.industrial_steel.roughnessMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    metalness: 0.35,
+    roughness: 0.9,
   });
   const wallMat = permMat(activeMapSpec.wallBase, {
     map: wallTex.map,
-    bumpMap: wallTex.bumpMap,
-    bumpScale: 0.04,
-    metalness: 0.3,
-    roughness: 0.64,
+    normalMap: wallTex.normalMap,
+    roughnessMap: wallTex.roughnessMap,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    metalness: 0.28,
+    roughness: 0.85,
   });
   const coverMat = permMat(activeMapSpec.coverBase, {
-    map: coverLib.bunker,
-    metalness: 0.38,
-    roughness: 0.5,
+    map: coverLib.bunker.map,
+    normalMap: coverLib.bunker.normalMap,
+    normalScale: new THREE.Vector2(0.8, 0.8),
+    metalness: 0.36,
+    roughness: 0.52,
   });
-  const darkMetal = permMat('#182226', { metalness: 0.64, roughness: 0.36 });
-  const brushedTrim = permMat('#9cb2ac', { metalness: 0.7, roughness: 0.3 });
+  const darkMetal = permMat('#182226', { metalness: 0.68, roughness: 0.34 });
+  const brushedTrim = permMat('#a6bab4', { metalness: 0.74, roughness: 0.28 });
   const accentGlow = permMat(activeMapSpec.accentColor, {
     emissive: activeMapSpec.accentColor,
     emissiveIntensity: 2.3,
@@ -253,12 +270,6 @@ export function createArenaWorld(mount: HTMLElement) {
     emissive: activeMapSpec.secondaryAccent,
     emissiveIntensity: 1.75,
     roughness: 0.24,
-  });
-  const crystalGlassMat = permMat('#bff2ff', {
-    metalness: 0.18,
-    roughness: 0.14,
-    transparent: true,
-    opacity: 0.84,
   });
 
   const gunChassis = permMat('#151f22', { metalness: 0.78, roughness: 0.28 });
@@ -274,25 +285,6 @@ export function createArenaWorld(mount: HTMLElement) {
   });
   const medkitGlow = permMat('#7effbf', { emissive: '#1ee682', emissiveIntensity: 2.2 });
   const ammoGlow = permMat('#7ce2ff', { emissive: '#22a8ff', emissiveIntensity: 2.2 });
-
-  // =========================================================================
-  // Dynamic Map Architecture Builder (Supports all 11 Distinct Maps)
-  // =========================================================================
-  const obstacleMeshes: THREE.Mesh[] = [];
-  const mapGroup = new THREE.Group();
-  scene.add(mapGroup);
-  let mapGeometries: THREE.BufferGeometry[] = [];
-  let outerRing: THREE.Mesh | null = null;
-  let innerRing: THREE.Mesh | null = null;
-  let landmarkSpinGroup: THREE.Group | null = null;
-
-  const outerRingMat = new THREE.MeshBasicMaterial({
-    color: activeMapSpec.accentColor,
-    side: THREE.DoubleSide,
-    transparent: true,
-    opacity: 0.78,
-  });
-  permanentMaterials.push(outerRingMat);
 
   function addPermMesh(
     geometry: THREE.BufferGeometry,
@@ -359,100 +351,29 @@ export function createArenaWorld(mount: HTMLElement) {
     );
   }
 
-  function mapMesh(
-    geometry: THREE.BufferGeometry,
-    material: THREE.Material,
-    x: number,
-    y: number,
-    z: number,
-    parent: THREE.Object3D = mapGroup,
-    isSolidObstacle = false,
-  ): THREE.Mesh {
-    mapGeometries.push(geometry);
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(x, y, z);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    parent.add(mesh);
-    if (isSolidObstacle) obstacleMeshes.push(mesh);
-    return mesh;
-  }
+  // =========================================================================
+  // Dynamic Detailed 11-Map Loader & Biome Weather Particles
+  // =========================================================================
+  const obstacleMeshes: THREE.Mesh[] = [];
+  const mapGroup = new THREE.Group();
+  scene.add(mapGroup);
+  let builtMap: BuiltMapRuntime | null = null;
 
-  function mBox(
-    w: number,
-    h: number,
-    d: number,
-    material: THREE.Material,
-    x: number,
-    y: number,
-    z: number,
-    parent: THREE.Object3D = mapGroup,
-    isSolidObstacle = false,
-  ): THREE.Mesh {
-    return mapMesh(new THREE.BoxGeometry(w, h, d), material, x, y, z, parent, isSolidObstacle);
-  }
-
-  function mRBox(
-    w: number,
-    h: number,
-    d: number,
-    radius: number,
-    material: THREE.Material,
-    x: number,
-    y: number,
-    z: number,
-    parent: THREE.Object3D = mapGroup,
-    isSolidObstacle = false,
-  ): THREE.Mesh {
-    return mapMesh(
-      new RoundedBoxGeometry(w, h, d, 3, radius),
-      material,
-      x,
-      y,
-      z,
-      parent,
-      isSolidObstacle,
-    );
-  }
-
-  function mCyl(
-    rTop: number,
-    rBot: number,
-    height: number,
-    segs: number,
-    material: THREE.Material,
-    x: number,
-    y: number,
-    z: number,
-    parent: THREE.Object3D = mapGroup,
-    isSolidObstacle = false,
-  ): THREE.Mesh {
-    return mapMesh(
-      new THREE.CylinderGeometry(rTop, rBot, height, segs),
-      material,
-      x,
-      y,
-      z,
-      parent,
-      isSolidObstacle,
-    );
-  }
-
-  // Floating Ambient Arena Particles (Snow / Embers / Spores / Neon Dust)
-  const moteCount = 160;
+  const moteCount = 190;
   const motePositions = new Float32Array(moteCount * 3);
   for (let i = 0; i < moteCount; i++) {
-    motePositions[i * 3] = (Math.random() - 0.5) * 58;
-    motePositions[i * 3 + 1] = 0.4 + Math.random() * 8.5;
-    motePositions[i * 3 + 2] = (Math.random() - 0.5) * 58;
+    motePositions[i * 3] = (Math.random() - 0.5) * 60;
+    motePositions[i * 3 + 1] = 0.35 + Math.random() * 10.5;
+    motePositions[i * 3 + 2] = (Math.random() - 0.5) * 60;
   }
   const moteGeo = new THREE.BufferGeometry();
-  moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
+  const moteAttr = new THREE.BufferAttribute(motePositions, 3);
+  moteGeo.setAttribute('position', moteAttr);
   const moteMat = new THREE.PointsMaterial({
     color: activeMapSpec.particleColor,
-    size: 0.1,
+    size: 0.11,
     transparent: true,
-    opacity: 0.58,
+    opacity: 0.64,
     depthWrite: false,
   });
   permanentGeometries.push(moteGeo);
@@ -465,13 +386,10 @@ export function createArenaWorld(mount: HTMLElement) {
     while (mapGroup.children.length > 0) {
       mapGroup.remove(mapGroup.children[0]);
     }
-    for (const g of mapGeometries) {
-      g.dispose();
+    if (builtMap) {
+      builtMap.disposeMapResources();
+      builtMap = null;
     }
-    mapGeometries = [];
-    outerRing = null;
-    innerRing = null;
-    landmarkSpinGroup = null;
   }
 
   function syncLightingAndMaterialsToSpec(spec: ArenaMapSpec): void {
@@ -480,8 +398,10 @@ export function createArenaWorld(mount: HTMLElement) {
     skyMat.uniforms.uAccent.value.set(spec.accentColor);
     skyMat.uniforms.uSunDir.value.set(spec.sunPos[0], spec.sunPos[1], spec.sunPos[2]).normalize();
     skyMat.uniforms.uSunColor.value.set(spec.sunColor);
+    skyMat.uniforms.uCloudColor.value.set(spec.cloudColor);
     skyMat.uniforms.uStarIntensity.value = spec.starIntensity;
     skyMat.uniforms.uAuroraIntensity.value = spec.auroraIntensity;
+    skyMat.uniforms.uCloudIntensity.value = spec.cloudIntensity;
 
     fog.color.set(spec.fogColor);
     fog.density = spec.fogDensity;
@@ -490,7 +410,7 @@ export function createArenaWorld(mount: HTMLElement) {
     sun.color.set(spec.sunColor);
     sun.intensity = spec.sunIntensity;
     sun.position.set(spec.sunPos[0], spec.sunPos[1], spec.sunPos[2]);
-    const frustum = spec.halfSize + 9;
+    const frustum = spec.halfSize + 10;
     sun.shadow.camera.left = -frustum;
     sun.shadow.camera.right = frustum;
     sun.shadow.camera.top = frustum;
@@ -502,25 +422,34 @@ export function createArenaWorld(mount: HTMLElement) {
 
     const fSet = floorLib[spec.floorPattern];
     groundMat.map = fSet.map;
-    groundMat.bumpMap = fSet.bumpMap;
+    groundMat.normalMap = fSet.normalMap;
+    groundMat.roughnessMap = fSet.roughnessMap;
     groundMat.color.set(spec.floorBase);
-    groundMat.metalness = spec.floorPattern === 'metal' ? 0.38 : spec.floorPattern === 'grid' ? 0.44 : 0.16;
-    groundMat.roughness = spec.floorPattern === 'sand' ? 0.78 : spec.floorPattern === 'stone' ? 0.62 : 0.52;
+    groundMat.metalness =
+      spec.floorPattern === 'industrial_steel' || spec.floorPattern === 'hull_titanium'
+        ? 0.42
+        : spec.floorPattern === 'quantum_carbon'
+          ? 0.35
+          : 0.08;
+    groundMat.roughness = 0.95; // Driven per-pixel by roughnessMap!
     groundMat.needsUpdate = true;
 
     wallMat.color.set(spec.wallBase);
-    coverMat.map = coverLib[spec.coverStyle];
+    const cSet = coverLib[spec.coverStyle];
+    coverMat.map = cSet.map;
+    coverMat.normalMap = cSet.normalMap;
     coverMat.color.set(spec.coverBase);
-    coverMat.metalness = spec.coverStyle === 'crystal' ? 0.25 : spec.coverStyle === 'marble' ? 0.2 : 0.42;
-    coverMat.roughness = spec.coverStyle === 'crystal' ? 0.28 : 0.5;
+    coverMat.metalness =
+      spec.coverStyle === 'crystal' ? 0.22 : spec.coverStyle === 'marble' ? 0.16 : 0.4;
+    coverMat.roughness = spec.coverStyle === 'crystal' ? 0.25 : 0.5;
     coverMat.needsUpdate = true;
 
     accentGlow.color.set(spec.accentColor);
     accentGlow.emissive.set(spec.accentColor);
     secondaryGlow.color.set(spec.secondaryAccent);
     secondaryGlow.emissive.set(spec.secondaryAccent);
-    outerRingMat.color.set(spec.accentColor);
     moteMat.color.set(spec.particleColor);
+    moteMat.size = spec.id === 'cryo_glacier' || spec.id === 'zenith_temple' ? 0.14 : 0.1;
   }
 
   function loadMap(mapId: MapId): ArenaMapSpec {
@@ -529,209 +458,25 @@ export function createArenaWorld(mount: HTMLElement) {
     clearMapGeometry();
     syncLightingAndMaterialsToSpec(spec);
 
-    const wallEdge = spec.halfSize + 1;
-    const span = wallEdge * 2 + 2;
-
-    // 1. Arena Deck Floor & Glowing Tactical Lane Lines
-    mBox(span, 0.44, span, groundMat, 0, -0.22, 0, mapGroup, true);
-    for (const lane of [-spec.halfSize * 0.44, 0, spec.halfSize * 0.44]) {
-      mBox(0.06, 0.015, span - 4, accentGlow, lane, -0.01, 0);
-      mBox(span - 4, 0.015, 0.06, accentGlow, 0, -0.009, lane);
-    }
-
-    // 2. Perimeter Fortified Walls & Cantilevered Floodlights
-    const wallHeight = spec.id === 'zenith_temple' ? 6.8 : 9.4;
-    for (const x of [-wallEdge, wallEdge]) {
-      mBox(1.1, wallHeight, span, wallMat, x, wallHeight / 2, 0, mapGroup, true);
-      mBox(0.14, 0.14, span - 3, accentGlow, x * 0.978, 3.2, 0);
-      mBox(0.1, 0.08, span - 3, secondaryGlow, x * 0.978, wallHeight - 1.6, 0);
-      for (let z = -spec.halfSize + 3; z <= spec.halfSize - 3; z += 9) {
-        if (spec.id === 'zenith_temple') {
-          mCyl(0.58, 0.66, wallHeight + 2.2, 16, brushedTrim, x * 0.96, (wallHeight + 2.2) / 2, z, mapGroup, true);
-          mBox(1.5, 0.4, 1.5, accentGlow, x * 0.96, wallHeight + 2.3, z);
-        } else {
-          mRBox(1.7, wallHeight + 1.1, 1.5, 0.12, darkMetal, x * 0.97, (wallHeight + 1.1) / 2, z, mapGroup, true);
-          const sign = x > 0 ? -1 : 1;
-          const arm = mBox(2.4, 0.28, 0.42, darkMetal, x + sign * 1.3, wallHeight, z);
-          arm.rotation.z = sign * -0.18;
-          mBox(0.58, 0.12, 0.34, accentGlow, x + sign * 2.2, wallHeight - 0.28, z);
-        }
-      }
-    }
-    for (const z of [-wallEdge, wallEdge]) {
-      mBox(span, wallHeight, 1.1, wallMat, 0, wallHeight / 2, z, mapGroup, true);
-      mBox(span - 3, 0.14, 0.14, accentGlow, 0, 3.2, z * 0.978);
-      mBox(span - 3, 0.08, 0.1, secondaryGlow, 0, wallHeight - 1.6, z * 0.978);
-      for (let x = -spec.halfSize + 3; x <= spec.halfSize - 3; x += 9) {
-        mRBox(1.5, wallHeight + 1.1, 1.7, 0.12, darkMetal, x, (wallHeight + 1.1) / 2, z * 0.97, mapGroup, true);
-      }
-    }
-
-    // 3. Map-Specific Outer Skyline & Overhead Megastructures
-    if (spec.id === 'orbital_station') {
-      // Giant ringed gas-giant planet on deep-space horizon + overhead orbital ribs
-      const planetGeo = new THREE.SphereGeometry(18, 28, 20);
-      mapMesh(planetGeo, secondaryGlow, -54, 42, -68);
-      const pRingGeo = new THREE.RingGeometry(23, 31, 48);
-      const pRing = mapMesh(pRingGeo, outerRingMat, -54, 42, -68);
-      pRing.rotation.set(1.15, 0.35, -0.4);
-      for (const z of [-14, 0, 14]) {
-        mBox(span + 2, 0.55, 0.8, brushedTrim, 0, 13.5, z);
-        mBox(span, 0.12, 0.24, accentGlow, 0, 13.18, z);
-      }
-    } else if (spec.id === 'cargo_dock') {
-      // Harbor Gantry Crane Bridges overhead + container stacks outside
-      for (const z of [-11, 11]) {
-        mBox(span + 8, 1.1, 1.4, secondaryGlow, 0, 14.5, z);
-        mBox(span + 8, 0.45, 2.0, darkMetal, 0, 13.8, z);
-      }
-      for (let i = 0; i < 18; i++) {
-        const a = (i / 18) * Math.PI * 2;
-        const r = spec.halfSize + 14;
-        mBox(7, 8 + (i % 3) * 3.5, 4, i % 2 ? coverMat : darkMetal, Math.sin(a) * r, 4, Math.cos(a) * r);
-      }
-    } else if (spec.id === 'cryo_glacier') {
-      // Jagged Glacial Ice Peaks surrounding the Arctic station
-      for (let i = 0; i < 20; i++) {
-        const a = (i / 20) * Math.PI * 2;
-        const r = spec.halfSize + 15 + (i % 3) * 5;
-        const h = 16 + (i % 5) * 6;
-        mCyl(0.4, 5.5 + (i % 3), h, 6, i % 3 === 0 ? crystalGlassMat : wallMat, Math.sin(a) * r, h / 2 - 1, Math.cos(a) * r);
-      }
-    } else if (spec.id === 'emerald_jungle') {
-      // Bio-Dome Geodesic Overhead Arches + Bioluminescent Spires
-      for (const z of [-12, 0, 12]) {
-        mBox(span, 0.4, 0.6, darkMetal, 0, 14.2, z);
-        mBox(span - 2, 0.1, 0.22, accentGlow, 0, 13.95, z);
-      }
-      for (let i = 0; i < 16; i++) {
-        const a = (i / 16) * Math.PI * 2;
-        const r = spec.halfSize + 13;
-        const h = 12 + (i % 4) * 4;
-        mCyl(1.2, 2.4, h, 8, wallMat, Math.sin(a) * r, h / 2, Math.cos(a) * r);
-        mBox(0.35, h * 0.65, 0.35, accentGlow, Math.sin(a) * (r - 1.5), h * 0.55, Math.cos(a) * (r - 1.5));
-      }
-    } else {
-      // Cyberpunk / Citadel / Temple / Foundry / Desert Skyline Towers
-      for (let i = 0; i < 22; i++) {
-        const a = (i / 22) * Math.PI * 2;
-        const r = spec.halfSize + 14 + (i % 4) * 5.5;
-        const height =
-          spec.id === 'desert_outpost'
-            ? 9 + (i % 3) * 3.5
-            : spec.id === 'neon_shibuya'
-              ? 18 + (i % 5) * 7
-              : 14 + (i % 5) * 5.5;
-        const tx = Math.sin(a) * r;
-        const tz = Math.cos(a) * r;
-        mBox(5.6 + (i % 3), height, 5.6, i % 2 ? darkMetal : wallMat, tx, height / 2 - 1, tz);
-        mBox(
-          spec.id === 'neon_shibuya' ? 1.1 : 0.28,
-          height * 0.58,
-          spec.id === 'neon_shibuya' ? 1.1 : 0.28,
-          i % 2 === 0 ? secondaryGlow : accentGlow,
-          tx * 0.92,
-          height * 0.6,
-          tz * 0.92,
-        );
-      }
-    }
-
-    // 4. Sculpted Tactical Cover Blocks (Styled per Map Biome)
-    for (const c of spec.coverBlocks) {
-      if (spec.coverStyle === 'crystal') {
-        mRBox(c.w, c.h, c.d, 0.16, coverMat, c.x, c.h / 2, c.z, mapGroup, true);
-        mBox(c.w * 0.7, 0.14, c.d * 0.7, accentGlow, c.x, c.h + 0.05, c.z);
-        mBox(c.w + 0.16, 0.14, c.d + 0.16, darkMetal, c.x, 0.07, c.z);
-      } else if (spec.coverStyle === 'crate') {
-        mBox(c.w, c.h, c.d, coverMat, c.x, c.h / 2, c.z, mapGroup, true);
-        mBox(c.w + 0.12, 0.14, c.d + 0.12, darkMetal, c.x, c.h - 0.06, c.z);
-        mBox(c.w + 0.12, 0.14, c.d + 0.12, darkMetal, c.x, 0.07, c.z);
-        for (const zSide of [-1, 1]) {
-          mBox(c.w * 0.46, 0.12, 0.05, secondaryGlow, c.x, c.h * 0.55, c.z + zSide * (c.d / 2 + 0.03));
-        }
-      } else {
-        mRBox(c.w, c.h, c.d, 0.1, coverMat, c.x, c.h / 2, c.z, mapGroup, true);
-        mRBox(c.w + 0.18, 0.16, c.d + 0.18, 0.05, brushedTrim, c.x, c.h + 0.04, c.z);
-        mBox(c.w + 0.14, 0.14, c.d + 0.14, darkMetal, c.x, 0.07, c.z);
-        for (const zSide of [-1, 1]) {
-          mBox(
-            c.w * 0.58,
-            0.09,
-            0.05,
-            spec.coverStyle === 'holo' ? accentGlow : secondaryGlow,
-            c.x,
-            c.h * 0.68,
-            c.z + zSide * (c.d / 2 + 0.03),
-          );
-          for (const xSide of [-1, 1]) {
-            mBox(
-              0.14,
-              c.h * 0.84,
-              0.1,
-              brushedTrim,
-              c.x + xSide * (c.w / 2 - 0.24),
-              c.h / 2,
-              c.z + zSide * (c.d / 2 + 0.03),
-            );
-          }
-        }
-      }
-    }
-
-    // 5. Central Animated Landmark Pad & Overhead Hologram Beacon
-    const outerRingGeo = new THREE.RingGeometry(4.55, 4.76, 64);
-    mapGeometries.push(outerRingGeo);
-    outerRing = new THREE.Mesh(outerRingGeo, outerRingMat);
-    outerRing.rotation.x = -Math.PI / 2;
-    outerRing.position.y = 0.012;
-    mapGroup.add(outerRing);
-
-    const innerRingGeo = new THREE.RingGeometry(2.85, 3.05, 48);
-    mapGeometries.push(innerRingGeo);
-    innerRing = new THREE.Mesh(innerRingGeo, outerRingMat);
-    innerRing.rotation.x = -Math.PI / 2;
-    innerRing.position.y = 0.016;
-    mapGroup.add(innerRing);
-
-    mCyl(1.2, 1.4, 0.08, 32, darkMetal, 0, 0.02, 0);
-    mCyl(0.72, 0.72, 0.09, 24, accentGlow, 0, 0.026, 0);
-
-    for (let i = 0; i < 8; i++) {
-      const a = (i * Math.PI) / 4;
-      const mark = mBox(0.14, 0.02, 0.92, secondaryGlow, Math.sin(a) * 4.0, 0.012, Math.cos(a) * 4.0);
-      mark.rotation.y = a;
-    }
-
-    // Elevated Floating Holographic / Energy Landmark (High above sightlines at y = 6.2m)
-    landmarkSpinGroup = new THREE.Group();
-    landmarkSpinGroup.position.set(0, 6.4, 0);
-    mapGroup.add(landmarkSpinGroup);
-
-    if (spec.landmark === 'quantum_cube' || spec.landmark === 'neon_spire') {
-      const holoCube = mRBox(1.5, 1.5, 1.5, 0.12, accentGlow, 0, 0, 0, landmarkSpinGroup);
-      holoCube.rotation.set(0.6, 0.6, 0);
-      const orbit = mCyl(2.4, 2.4, 0.08, 32, secondaryGlow, 0, 0, 0, landmarkSpinGroup);
-      orbit.rotation.z = 0.4;
-    } else if (spec.landmark === 'ice_obelisk' || spec.landmark === 'bio_tree') {
-      mCyl(0.08, 0.85, 2.4, 6, accentGlow, 0, 0.6, 0, landmarkSpinGroup);
-      mCyl(0.85, 0.08, 1.4, 6, secondaryGlow, 0, -1.2, 0, landmarkSpinGroup);
-    } else if (spec.landmark === 'warp_core' || spec.landmark === 'zen_pagoda') {
-      const torusGeo = new THREE.TorusGeometry(1.65, 0.09, 12, 42);
-      mapMesh(torusGeo, accentGlow, 0, 0, 0, landmarkSpinGroup);
-      const torusGeo2 = new THREE.TorusGeometry(1.15, 0.07, 12, 36);
-      const t2 = mapMesh(torusGeo2, secondaryGlow, 0, 0, 0, landmarkSpinGroup);
-      t2.rotation.x = Math.PI / 2;
-    } else {
-      const ringHalo = new THREE.TorusGeometry(1.45, 0.07, 10, 36);
-      const hMesh = mapMesh(ringHalo, accentGlow, 0, 0, 0, landmarkSpinGroup);
-      hMesh.rotation.x = Math.PI / 2;
-    }
+    builtMap = buildDetailedArenaMap(spec, {
+      mapGroup,
+      obstacleMeshes,
+      groundMat,
+      wallMat,
+      coverMat,
+      darkMetal,
+      brushedTrim,
+      accentGlow,
+      secondaryGlow,
+      aoShadowTex,
+      facadeTex,
+      coverLib,
+      floorLib,
+    });
 
     return spec;
   }
 
-  // Build initial default map
   loadMap('sector07');
 
   // =========================================================================
@@ -742,7 +487,6 @@ export function createArenaWorld(mount: HTMLElement) {
   weaponRig.rotation.set(-0.02, -0.05, -0.02);
   camera.add(weaponRig);
 
-  // Cybernetic Tactical Forearms / Gloves (kept low so they never enter ADS sightline)
   const handsGroup = new THREE.Group();
   const rightArm = permRBox(0.13, 0.13, 0.56, 0.035, gloveSuit, 0.06, -0.25, 0.42, handsGroup);
   rightArm.rotation.set(0.26, -0.08, 0);
@@ -763,27 +507,18 @@ export function createArenaWorld(mount: HTMLElement) {
   const reticleMat = new THREE.MeshBasicMaterial({ color: '#ffea75' });
   permanentMaterials.push(reticleMat);
 
-  /**
-   * Builds a TRUE HOLLOW OPEN-WINDOW Holographic Sight centered at (0, 0.24, zPos).
-   * The interior window (-0.068..+0.068 in X, 0.17..0.31 in Y) is 100% open air
-   * so enemies are NEVER obscured when aiming down sights!
-   */
   function buildOpenReflexOptic(parent: THREE.Group, zPos: number): void {
-    // Low profile rail clamp (well below sight center)
     permBox(0.165, 0.018, 0.14, gunChassis, 0, 0.154, zPos, parent);
-    // Thin left & right protective side struts (extra-wide 16.4cm unobstructed window!)
     permBox(0.011, 0.168, 0.11, gunChassis, -0.088, 0.242, zPos, parent);
     permBox(0.011, 0.168, 0.11, gunChassis, 0.088, 0.242, zPos, parent);
-    // Thin top hood arch (high above sight center)
     permBox(0.186, 0.011, 0.11, gunChassis, 0, 0.328, zPos, parent);
     permBox(0.12, 0.006, 0.04, accentGlow, 0, 0.335, zPos, parent);
-    // Tiny glowing holo emitter dot (hidden automatically in ADS so HUD crosshair is 100% parallax-free)
     const dot = permBox(0.009, 0.009, 0.006, reticleMat, 0, 0.242, zPos, parent);
     dot.castShadow = false;
     hipSightDots.push(dot);
   }
 
-  // 1. AEGIS-IX Assault Rifle (Top of solid receiver ends at y = 0.145)
+  // 1. AEGIS-IX Assault Rifle
   const rifleGroup = new THREE.Group();
   permRBox(0.18, 0.18, 0.78, 0.032, gunChassis, 0, -0.01, 0, rifleGroup);
   permRBox(0.15, 0.065, 0.58, 0.018, gunAlloy, 0, 0.11, -0.06, rifleGroup);
@@ -799,7 +534,7 @@ export function createArenaWorld(mount: HTMLElement) {
   ammoBars.push(permBox(0.02, 0.036, 0.24, ammoBarMat, -0.096, 0.04, 0.04, rifleGroup));
   weaponRig.add(rifleGroup);
 
-  // 2. HYDRA-12 Tactical Shotgun (Equipped with Wide Open Reflex Sight!)
+  // 2. HYDRA-12 Tactical Shotgun
   const shotgunGroup = new THREE.Group();
   shotgunGroup.visible = false;
   permRBox(0.22, 0.2, 0.72, 0.036, gunChassis, 0, -0.02, 0.04, shotgunGroup);
@@ -829,7 +564,7 @@ export function createArenaWorld(mount: HTMLElement) {
   ammoBars.push(permBox(0.02, 0.038, 0.22, ammoBarMat, -0.115, 0.06, 0.06, shotgunGroup));
   weaponRig.add(shotgunGroup);
 
-  // 3. VORTEX-SR Rail Marksman Rifle (Switches cleanly to full Optical HUD Scope in ADS!)
+  // 3. VORTEX-SR Rail Marksman Rifle
   const dmrGroup = new THREE.Group();
   dmrGroup.visible = false;
   permRBox(0.175, 0.18, 0.86, 0.03, gunChassis, 0, -0.02, 0.02, dmrGroup);
@@ -844,7 +579,7 @@ export function createArenaWorld(mount: HTMLElement) {
   ammoBars.push(permBox(0.02, 0.036, 0.24, ammoBarMat, -0.092, 0.04, 0.05, dmrGroup));
   weaponRig.add(dmrGroup);
 
-  // 3D Star Muzzle Flash + Dynamic PointLight (Auto-suppressed in ADS so targets stay 100% visible)
+  // Muzzle Flash + Dynamic PointLight
   const muzzle = new THREE.PointLight('#ffd584', 0, 11);
   muzzle.position.set(0, 0.02, -1.04);
   weaponRig.add(muzzle);
@@ -890,7 +625,6 @@ export function createArenaWorld(mount: HTMLElement) {
       d.visible = !isAds;
     }
     if (!inPlay) return;
-    // When fully aiming with DMR Sniper, hide 3D gun rig so optical scope view is 100% clear!
     weaponRig.visible = !(isAds && weapon === 'dmr');
   }
 
@@ -936,7 +670,6 @@ export function createArenaWorld(mount: HTMLElement) {
       roughness: 0.18,
     });
 
-    // Sculpted Torso & High-Visibility Reactor Core
     const body = tagHitbox(
       permRBox(0.78, 0.84, 0.44, 0.08, armorMat, 0, 1.38, 0, group),
       index,
@@ -959,7 +692,6 @@ export function createArenaWorld(mount: HTMLElement) {
     );
     core.rotation.x = Math.PI / 2;
 
-    // Neck, Helmet & Wide High-Contrast Glowing Visor
     tagHitbox(permCyl(0.12, 0.15, 0.18, 12, secMat, 0, 1.86, 0, group), index, 'head');
     const head = tagHitbox(
       permRBox(0.52, 0.46, 0.44, 0.09, armorMat, 0, 2.1, 0, group),
@@ -977,7 +709,6 @@ export function createArenaWorld(mount: HTMLElement) {
       'head',
     );
 
-    // Heavy Titan Attachments
     const crest = tagHitbox(
       permRBox(0.7, 0.14, 0.3, 0.03, glowMat, 0, 2.42, -0.02, group),
       index,
@@ -987,7 +718,6 @@ export function createArenaWorld(mount: HTMLElement) {
     const podRight = permRBox(0.28, 0.34, 0.38, 0.04, armorMat, 0.52, 1.92, -0.08, group);
     const heavyAttachments: THREE.Object3D[] = [crest, podLeft, podRight];
 
-    // Rusher Aerodynamic Speed Fins
     const finLeft = permBox(0.06, 0.46, 0.38, glowMat, -0.34, 1.66, -0.28, group);
     finLeft.rotation.x = -0.38;
     const finRight = permBox(0.06, 0.46, 0.38, glowMat, 0.34, 1.66, -0.28, group);
@@ -1050,7 +780,6 @@ export function createArenaWorld(mount: HTMLElement) {
       limbs.push(legPivot);
     }
 
-    // Floating World-Space Health Bar Sprite above bot
     const hpCanvas = document.createElement('canvas');
     hpCanvas.width = 240;
     hpCanvas.height = 58;
@@ -1119,7 +848,7 @@ export function createArenaWorld(mount: HTMLElement) {
     for (const m of bot.armorMeshes) {
       const matStd = m.material as THREE.MeshStandardMaterial;
       matStd.color.set(spec.armorColor);
-      if (bot !== undefined && m !== bot.body) {
+      if (m !== bot.body) {
         matStd.emissive.set(enemyHighlightEnabled ? spec.glowColor : '#000000');
         matStd.emissiveIntensity = enemyHighlightEnabled ? 0.16 : 0;
       }
@@ -1293,13 +1022,40 @@ export function createArenaWorld(mount: HTMLElement) {
     }
     muzzle.intensity = Math.max(0, muzzle.intensity - dt * 75);
 
-    if (outerRing) outerRing.rotation.z = elapsedSec * 0.14;
-    if (innerRing) innerRing.rotation.z = -elapsedSec * 0.24;
-    if (landmarkSpinGroup) {
-      landmarkSpinGroup.rotation.y = elapsedSec * 0.45;
-      landmarkSpinGroup.position.y = 6.4 + Math.sin(elapsedSec * 1.6) * 0.28;
+    if (builtMap) {
+      if (builtMap.outerRing) builtMap.outerRing.rotation.z = elapsedSec * 0.14;
+      if (builtMap.innerRing) builtMap.innerRing.rotation.z = -elapsedSec * 0.24;
+      if (builtMap.spinGroup) {
+        builtMap.spinGroup.rotation.y = elapsedSec * 0.45;
+        builtMap.spinGroup.position.y = 6.6 + Math.sin(elapsedSec * 1.6) * 0.28;
+      }
+      if (builtMap.secondarySpinGroup) {
+        builtMap.secondarySpinGroup.rotation.y = elapsedSec * 0.65;
+      }
+      if (builtMap.liquidMat) {
+        builtMap.liquidMat.uniforms.uTime.value = elapsedSec;
+      }
     }
-    motes.rotation.y = elapsedSec * 0.02;
+
+    // Biome-aware weather particles (Snowfall, Rising Furnace Embers, Sakura Breeze, Fireflies)
+    if (currentQuality !== 'low') {
+      const verticalVel =
+        activeMapSpec.id === 'cryo_glacier'
+          ? -1.45
+          : activeMapSpec.id === 'solar_foundry' || activeMapSpec.id === 'crimson_citadel'
+            ? 1.55
+            : activeMapSpec.id === 'zenith_temple'
+              ? -0.55
+              : 0.18;
+      for (let i = 0; i < moteCount; i++) {
+        let py = motePositions[i * 3 + 1] + verticalVel * dt;
+        if (py < 0.25) py = 10.8;
+        else if (py > 10.8) py = 0.25;
+        motePositions[i * 3 + 1] = py;
+      }
+      moteAttr.needsUpdate = true;
+      motes.rotation.y = elapsedSec * 0.025;
+    }
 
     for (let i = tracers.length - 1; i >= 0; i--) {
       const item = tracers[i];
@@ -1421,10 +1177,8 @@ export function createArenaWorld(mount: HTMLElement) {
     }
   }
 
-  // Optional lighting override if user tweaks lighting preset
   function applyTheme(themeId: ArenaTheme): void {
     void ARENA_THEMES[themeId];
-    // Map owns its authentic biome lighting, so re-sync to active map spec
     syncLightingAndMaterialsToSpec(activeMapSpec);
   }
 
