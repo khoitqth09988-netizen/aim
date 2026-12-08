@@ -2814,3 +2814,386 @@ h1 em {
   filter: brightness(1.1);
 }
 
+/* =========================================================================
+   AimForge v6.0: 7-Weapon Armory Modal, Agent Skins & 5-Enemy Dossier
+   ========================================================================= */
+.weapon-dock {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+}
+
+.dock-slot {
+  padding: 6px 9px;
+  gap: 5px;
+}
+
+.arsenal-tabs.seven-grid {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.arsenal-tabs.seven-grid button.vip-tab {
+  grid-column: 1 / -1;
+}
+
+.armory-inline-btn {
+  background: rgba(105, 247, 198, 0.14);
+  border: 1px solid rgba(105, 247, 198, 0.45);
+  color: #dffef2;
+  padding: 3px 8px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+}
+
+.armory-inline-btn:hover {
+  background: rgba(105, 247, 198, 0.25);
+}
+
+.armory-pill-btn {
+  border-color: rgba(105, 247, 198, 0.42);
+}
+
+.armory-launch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-color: rgba(105, 247, 198, 0.45);
+  color: #e8fff6;
+}
+
+.top-actions button.active-icon-btn {
+  border-color: var(--theme-accent);
+  color: var(--theme-accent);
+  background: rgba(105, 247, 198, 0.12);
+}
+
+.armory-modal {
+  width: min(1040px, 96vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.armory-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.armory-mode-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 14px;
+  background: rgba(10, 24, 27, 0.85);
+  border: 1px solid rgba(180, 235, 215, 0.2);
+  color: #9bb8b0;
+  font-family: 'Barlow Condensed', Arial, sans-serif;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+}
+
+.armory-mode-tabs button.active {
+  background: rgba(105, 247, 198, 0.16);
+  border-color: var(--theme-accent);
+  color: #ffffff;
+}
+
+.armory-weapons-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+  gap: 11px;
+  overflow-y: auto;
+  padding-right: 4px;
+  max-height: 56vh;
+}
+
+.armory-gun-card {
+  --gun-accent: #69f7c6;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+  text-align: left;
+  background: rgba(9, 21, 24, 0.88);
+  border: 1px solid rgba(180, 235, 215, 0.16);
+  color: #e6f5f0;
+  transition: 0.16s ease;
+}
+
+.armory-gun-card:hover {
+  border-color: var(--gun-accent);
+  transform: translateY(-1px);
+}
+
+.armory-gun-card.active {
+  border-color: var(--gun-accent);
+  background: linear-gradient(160deg, rgba(16, 38, 41, 0.94), rgba(8, 19, 22, 0.94));
+  box-shadow: inset 0 0 22px rgba(105, 247, 198, 0.1);
+}
+
+.armory-gun-card.vip {
+  border-color: rgba(255, 77, 121, 0.44);
+}
+
+.agc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.agc-slot {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1.1px;
+  color: #8fb1a7;
+}
+
+.agc-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-style: normal;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  padding: 2px 7px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--gun-accent);
+}
+
+.agc-badge.locked,
+.agc-badge.vip {
+  color: #ff85a3;
+  border-color: rgba(255, 77, 121, 0.5);
+  background: rgba(255, 77, 121, 0.15);
+}
+
+.agc-visual {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 11, 13, 0.65);
+  border: 1px solid rgba(180, 235, 215, 0.08);
+}
+
+.armory-gun-svg {
+  width: 132px;
+  height: 40px;
+  filter: drop-shadow(0 0 8px rgba(105, 247, 198, 0.2));
+}
+
+.agc-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agc-title b {
+  font-family: 'Barlow Condensed', Arial, sans-serif;
+  font-size: 20px;
+  letter-spacing: 1px;
+  color: #ffffff;
+}
+
+.agc-title span {
+  font-size: 10.5px;
+  color: var(--gun-accent);
+  font-weight: 700;
+}
+
+.agc-desc {
+  margin: 0;
+  font-size: 11.2px;
+  line-height: 1.45;
+  color: #a8c2ba;
+}
+
+.agc-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(180, 235, 215, 0.1);
+}
+
+.agc-metrics small {
+  display: block;
+  font-size: 8px;
+  letter-spacing: 0.8px;
+  color: #77968d;
+}
+
+.agc-metrics strong {
+  font-family: 'Barlow Condensed', Arial, sans-serif;
+  font-size: 13.5px;
+  color: #effaf6;
+}
+
+.agc-metrics strong i {
+  font-style: normal;
+  color: #ffe066;
+  font-size: 11px;
+}
+
+.agc-special-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  background: rgba(255, 77, 121, 0.16);
+  border: 1px solid rgba(255, 77, 121, 0.42);
+  color: #ffd4df;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+}
+
+.agc-special-strip.plasma {
+  background: rgba(42, 245, 214, 0.13);
+  border-color: rgba(42, 245, 214, 0.42);
+  color: #bafff3;
+}
+
+.armory-characters-view {
+  overflow-y: auto;
+  max-height: 56vh;
+  padding-right: 4px;
+}
+
+.char-section-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 1.3px;
+  color: var(--theme-accent);
+  margin-bottom: 10px;
+}
+
+.agent-skins-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 10px;
+}
+
+.agent-skin-card {
+  --skin-glow: #69f7c6;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+  text-align: left;
+  background: rgba(10, 22, 25, 0.88);
+  border: 1px solid rgba(180, 235, 215, 0.18);
+  color: #e9f8f3;
+}
+
+.agent-skin-card.active {
+  border-color: var(--skin-glow);
+  background: rgba(18, 38, 42, 0.94);
+}
+
+.asc-swatches {
+  display: flex;
+  gap: 4px;
+}
+
+.asc-swatches i {
+  width: 14px;
+  height: 32px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.agent-skin-card small {
+  display: block;
+  font-size: 8.5px;
+  letter-spacing: 1px;
+  color: var(--skin-glow);
+  font-weight: 700;
+}
+
+.agent-skin-card b {
+  font-family: 'Barlow Condensed', Arial, sans-serif;
+  font-size: 16px;
+  letter-spacing: 0.6px;
+}
+
+.asc-check {
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  background: var(--skin-glow);
+  color: #061214;
+}
+
+.enemy-roster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.enemy-roster-card {
+  --bot-glow: #ff6b35;
+  padding: 12px 13px;
+  background: rgba(9, 20, 23, 0.86);
+  border: 1px solid rgba(180, 235, 215, 0.14);
+  border-top: 2px solid var(--bot-glow);
+}
+
+.erc-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 4px;
+}
+
+.erc-head i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: 0 0 8px var(--bot-glow);
+}
+
+.erc-head b {
+  font-family: 'Barlow Condensed', Arial, sans-serif;
+  font-size: 17px;
+  color: #ffffff;
+}
+
+.erc-head span {
+  margin-left: auto;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: var(--bot-glow);
+}
+
+.enemy-roster-card small {
+  display: block;
+  font-size: 10.5px;
+  color: #9cb9b0;
+  margin-bottom: 8px;
+}
+
+.erc-stats {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #d6ede6;
+}
+
+

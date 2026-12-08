@@ -1,13 +1,13 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { memo, useRef } from 'react';
 
 export type TouchBridge = {
   moveX: number;
   moveY: number;
 };
 
-export default function TouchControls({
+function TouchControls({
   bridgeRef,
   ads,
   crouching,
@@ -32,12 +32,18 @@ export default function TouchControls({
   onHeal: () => void;
   onPause: () => void;
 }) {
+  const knobRef = useRef<HTMLDivElement | null>(null);
   const stickPointer = useRef<number | null>(null);
   const stickOrigin = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const lookPointer = useRef<{ id: number; x: number; y: number } | null>(null);
-  const [knob, setKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const maxRadius = 42;
+
+  const setKnobOffset = (x: number, y: number) => {
+    if (knobRef.current) {
+      knobRef.current.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+    }
+  };
 
   return (
     <div className="touch-layer">
@@ -58,29 +64,26 @@ export default function TouchControls({
           const scale = dist > maxRadius ? maxRadius / dist : 1;
           const kx = dx * scale;
           const ky = dy * scale;
-          setKnob({ x: kx, y: ky });
+          setKnobOffset(kx, ky);
           bridgeRef.current.moveX = kx / maxRadius;
           bridgeRef.current.moveY = -ky / maxRadius;
         }}
         onPointerUp={e => {
           if (stickPointer.current !== e.pointerId) return;
           stickPointer.current = null;
-          setKnob({ x: 0, y: 0 });
+          setKnobOffset(0, 0);
           bridgeRef.current.moveX = 0;
           bridgeRef.current.moveY = 0;
         }}
         onPointerCancel={e => {
           if (stickPointer.current !== e.pointerId) return;
           stickPointer.current = null;
-          setKnob({ x: 0, y: 0 });
+          setKnobOffset(0, 0);
           bridgeRef.current.moveX = 0;
           bridgeRef.current.moveY = 0;
         }}
       >
-        <div
-          className="touch-stick-knob"
-          style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }}
-        />
+        <div className="touch-stick-knob" ref={knobRef} />
       </div>
 
       <div
@@ -150,3 +153,5 @@ export default function TouchControls({
     </div>
   );
 }
+
+export default memo(TouchControls);

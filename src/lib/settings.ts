@@ -1,4 +1,9 @@
-import { isArenaTheme, type ArenaTheme } from '../shared/bots.ts';
+import {
+  isAgentSkinId,
+  isArenaTheme,
+  type AgentSkinId,
+  type ArenaTheme,
+} from '../shared/bots.ts';
 import { isMapId, type MapId } from '../shared/maps.ts';
 
 export type CrosshairStyle = 'cross' | 'dot' | 'circle';
@@ -6,10 +11,12 @@ export type GraphicsQuality = 'ultra' | 'high' | 'low';
 
 export type GameSettings = {
   agentName: string;
+  agentSkin: AgentSkinId;
   sensitivity: number;
   fov: number;
   volume: number;
   muted: boolean;
+  bgmEnabled: boolean;
   crosshairStyle: CrosshairStyle;
   crosshairColor: string;
   quality: GraphicsQuality;
@@ -33,10 +40,12 @@ export const CROSSHAIR_COLORS: readonly { value: string; label: string }[] = [
 
 export const DEFAULT_SETTINGS: GameSettings = {
   agentName: 'ĐẶC VỤ 01',
+  agentSkin: 'cyber_emerald',
   sensitivity: 1.0,
   fov: 76,
   volume: 0.78,
   muted: false,
+  bgmEnabled: true,
   crosshairStyle: 'cross',
   crosshairColor: '#b9f8d5',
   quality: 'ultra',
@@ -58,6 +67,9 @@ export function sanitizeSettings(raw: unknown): GameSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_SETTINGS };
   const input = raw as Record<string, unknown>;
   const name = typeof input.agentName === 'string' ? input.agentName.trim().slice(0, 16) : '';
+  const agentSkin: AgentSkinId = isAgentSkinId(input.agentSkin)
+    ? input.agentSkin
+    : DEFAULT_SETTINGS.agentSkin;
   const style: CrosshairStyle =
     input.crosshairStyle === 'dot' ||
     input.crosshairStyle === 'circle' ||
@@ -77,12 +89,15 @@ export function sanitizeSettings(raw: unknown): GameSettings {
 
   return {
     agentName: name || DEFAULT_SETTINGS.agentName,
+    agentSkin,
     sensitivity: Number(
       clampNum(input.sensitivity, 0.25, 3.0, DEFAULT_SETTINGS.sensitivity).toFixed(2),
     ),
     fov: Math.round(clampNum(input.fov, 60, 105, DEFAULT_SETTINGS.fov)),
     volume: Number(clampNum(input.volume, 0, 1, DEFAULT_SETTINGS.volume).toFixed(2)),
     muted: Boolean(input.muted),
+    bgmEnabled:
+      typeof input.bgmEnabled === 'boolean' ? input.bgmEnabled : DEFAULT_SETTINGS.bgmEnabled,
     crosshairStyle: style,
     crosshairColor: color,
     quality,

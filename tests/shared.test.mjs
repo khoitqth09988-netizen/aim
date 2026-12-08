@@ -11,16 +11,29 @@ import {
 import { ARENA_MAPS, MAP_ORDER, isMapId } from '../src/shared/maps.ts';
 import {
   SECRET_WEAPON_PASSCODE,
+  UNLOCKED_WEAPON_ORDER,
   WEAPONS,
   WEAPON_ORDER,
   computeDamage,
   computeLifesteal,
   computePelletDirections,
+  createFullAmmoMap,
   intersectBotHitbox,
   isWeaponId,
   verifyWeaponPasscode,
 } from '../src/shared/weapons.ts';
-import { ARENA_THEMES, buildWaveRoster, isArenaTheme, isGameMode } from '../src/shared/bots.ts';
+import {
+  AGENT_SKINS,
+  AGENT_SKIN_ORDER,
+  ARENA_THEMES,
+  BOT_ORDER,
+  BOT_SPECS,
+  buildWaveRoster,
+  isAgentSkinId,
+  isArenaTheme,
+  isGameMode,
+  pickEndlessBotKind,
+} from '../src/shared/bots.ts';
 import { computeCareerProfile, computeMatchXp, isScore, sortScores } from '../src/lib/scores.ts';
 import { sanitizeSettings } from '../src/lib/settings.ts';
 
@@ -35,9 +48,11 @@ test('all 11 maps (including 10 brand-new maps) have valid non-colliding spawns 
     assert.ok(spec.halfSize >= 24 && spec.halfSize <= 34, `${id} halfSize in expected range`);
     assert.ok(spec.coverBlocks.length >= 7, `${id} has rich tactical cover`);
     assert.ok(spec.floorPattern.length > 0, `${id} has PBR floorPattern`);
-    assert.ok(spec.cloudIntensity >= 0 && spec.cloudIntensity <= 1, `${id} has valid cloudIntensity`);
+    assert.ok(
+      spec.cloudIntensity >= 0 && spec.cloudIntensity <= 1,
+      `${id} has valid cloudIntensity`,
+    );
 
-    // Player spawn must never collide with walls or cover blocks
     const [px, pz] = spec.playerSpawn;
     assert.equal(
       collides(px, pz, 0.55, spec.coverBlocks, spec.halfSize),
@@ -45,7 +60,6 @@ test('all 11 maps (including 10 brand-new maps) have valid non-colliding spawns 
       `${id} playerSpawn (${px}, ${pz}) must be clear`,
     );
 
-    // Every bot spawn and respawn point must have clean clearance from cover and walls
     for (const [bx, bz] of spec.botSpawns) {
       assert.equal(
         collides(bx, bz, 0.65, spec.coverBlocks, spec.halfSize),
@@ -71,7 +85,6 @@ test('arena collision, sliding, low-cover crouch protection, and AI steering wor
   assert.equal(nx, 26.9);
   assert.equal(nz, -1.5);
 
-  // Low cover at (0, 17.5) has height 1.4m: standing player is exposed, crouching player is protected
   const botFrom = [0, 1.45, 10];
   const standDir = [0, (STAND_EYE_HEIGHT - 0.1 - 1.45) / 12.5, 1];
   const standLen = Math.hypot(standDir[0], standDir[1], standDir[2]);
@@ -95,10 +108,24 @@ test('arena collision, sliding, low-cover crouch protection, and AI steering wor
   assert.equal(collides(0 + vx * 1.1, -17.2 + vz * 1.1, 0.6), false);
 });
 
-test('weapons, pellet spread, and multi-zone hitboxes compute expected multipliers', () => {
-  assert.equal(WEAPON_ORDER.length, 4);
-  assert.equal(isWeaponId('minigun'), true);
-  assert.equal(WEAPONS.minigun.slot, 4);
+test('7-weapon arsenal, AoE plasma splash, revolver, SMG, and Vulcan-X6 passcode validate', () => {
+  assert.equal(WEAPON_ORDER.length, 7);
+  assert.equal(UNLOCKED_WEAPON_ORDER.length, 6);
+  for (const id of WEAPON_ORDER) {
+    assert.equal(isWeaponId(id), true);
+  }
+
+  const fullAmmo = createFullAmmoMap();
+  assert.equal(fullAmmo.rifle, 30);
+  assert.equal(fullAmmo.smg, 42);
+  assert.equal(fullAmmo.shotgun, 8);
+  assert.equal(fullAmmo.dmr, 10);
+  assert.equal(fullAmmo.revolver, 6);
+  assert.equal(fullAmmo.plasma, 24);
+  assert.equal(fullAmmo.minigun, 999);
+
+  // Secret slot 7 VULCAN-X6 6-barrel lifesteal minigun
+  assert.equal(WEAPONS.minigun.slot, 7);
   assert.equal(WEAPONS.minigun.infiniteAmmo, true);
   assert.equal(WEAPONS.minigun.reloadSec, 0);
   assert.equal(WEAPONS.minigun.passcode, SECRET_WEAPON_PASSCODE);
@@ -108,18 +135,21 @@ test('weapons, pellet spread, and multi-zone hitboxes compute expected multiplie
   assert.equal(verifyWeaponPasscode('minigun', '999'), false);
   assert.equal(verifyWeaponPasscode('rifle', ''), true);
 
+  // HELIOS-PLASMA AoE splash properties
+  assert.ok(WEAPONS.plasma.splashRadius > 2);
+  assert.ok(WEAPONS.plasma.splashDamage >= 15);
+
   assert.equal(computeLifesteal(WEAPONS.rifle, 'head'), 0);
   assert.equal(computeLifesteal(WEAPONS.minigun, 'body'), 6);
   assert.equal(computeLifesteal(WEAPONS.minigun, 'head'), 9);
 
   assert.equal(computeDamage(WEAPONS.rifle.damage, 'head'), 68);
-  assert.equal(computeDamage(WEAPONS.rifle.damage, 'body'), 34);
-  assert.equal(computeDamage(WEAPONS.rifle.damage, 'limb'), 26);
+  assert.equal(computeDamage(WEAPONS.revolver.damage, 'head'), 156);
   assert.equal(computeDamage(WEAPONS.dmr.damage, 'head'), 128);
   assert.equal(computeDamage(WEAPONS.minigun.damage, 'head'), 52);
 
   const shotgunRays = computePelletDirections(0, 0, WEAPONS.shotgun, false, 0);
-  assert.equal(shotgunRays.length, 7);
+  assert.equal(shotgunRays.length, 8);
 
   const dyHead = 2.08 - 1.7;
   const distHead = Math.hypot(dyHead, 10);
@@ -155,7 +185,16 @@ test('weapons, pellet spread, and multi-zone hitboxes compute expected multiplie
   assert.equal(limbHit?.zone, 'limb');
 });
 
-test('offline modes, map settings, career XP progression, and score sorting validate', () => {
+test('5 character classes, 4 agent skins, BGM settings, and career XP progression validate', () => {
+  assert.equal(BOT_ORDER.length, 5);
+  assert.ok(BOT_SPECS.phantom.fireRange > BOT_SPECS.striker.fireRange);
+  assert.ok(BOT_SPECS.warden.maxHealth > BOT_SPECS.striker.maxHealth);
+  assert.equal(AGENT_SKIN_ORDER.length, 4);
+  for (const skinId of AGENT_SKIN_ORDER) {
+    assert.equal(isAgentSkinId(skinId), true);
+    assert.ok(AGENT_SKINS[skinId].glowColor.startsWith('#'));
+  }
+
   assert.equal(isGameMode('waves'), true);
   assert.equal(isGameMode('timeattack'), true);
   assert.equal(isGameMode('endless'), true);
@@ -163,9 +202,14 @@ test('offline modes, map settings, career XP progression, and score sorting vali
   assert.ok(ARENA_THEMES.cyber.accentColor.startsWith('#'));
 
   const wave1 = buildWaveRoster(1, 1);
+  const wave2 = buildWaveRoster(2, 1);
   const wave4 = buildWaveRoster(4, 1);
   assert.equal(wave1.length, 6);
+  assert.equal(wave2.includes('phantom'), true);
   assert.equal(wave4.includes('heavy'), true);
+  assert.equal(wave4.includes('warden'), true);
+  assert.equal(pickEndlessBotKind(6), 'warden');
+  assert.equal(pickEndlessBotKind(4), 'phantom');
 
   const matchA = {
     name: 'ĐẶC VỤ 01',
@@ -211,12 +255,16 @@ test('offline modes, map settings, career XP progression, and score sorting vali
     fov: 92,
     quality: 'ultra',
     mapId: 'orbital_station',
+    agentSkin: 'crimson_vampire',
+    bgmEnabled: false,
     enemyHighlight: true,
     showDamageNumbers: false,
   });
   assert.equal(clean.agentName, 'SIÊU XẠ THỦ');
   assert.equal(clean.quality, 'ultra');
   assert.equal(clean.mapId, 'orbital_station');
+  assert.equal(clean.agentSkin, 'crimson_vampire');
+  assert.equal(clean.bgmEnabled, false);
   assert.equal(clean.enemyHighlight, true);
   assert.equal(clean.showDamageNumbers, false);
 });

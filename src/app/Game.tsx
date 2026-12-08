@@ -21,6 +21,7 @@ import {
   Map as MapIcon,
   Maximize,
   MousePointer2,
+  Music,
   Sliders,
   Sparkles,
   Trophy,
@@ -30,6 +31,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import ArmoryModal from './ArmoryModal';
 import Hud, {
   formatTime,
   type HudStats,
@@ -42,7 +44,7 @@ import SettingsPanel from './SettingsPanel';
 import TouchControls, { type TouchBridge } from './TouchControls';
 import { SoundEngine } from '@/game/audio';
 import { renderRadar, type RadarEntity } from '@/game/radar';
-import { createArenaWorld } from '@/game/world';
+import { createArenaWorld, type BotActor } from '@/game/world';
 import {
   computeCareerProfile,
   computeMatchXp,
@@ -67,20 +69,25 @@ import {
   steerTowardTarget,
 } from '@/shared/arena';
 import {
+  AGENT_SKINS,
+  BOT_ORDER,
   BOT_SPECS,
   DIFFICULTY_TUNING,
   buildWaveRoster,
   pickEndlessBotKind,
+  type AgentSkinId,
   type BotKind,
   type PickupData,
 } from '@/shared/bots';
 import { ARENA_MAPS, MAP_ORDER, type MapId } from '@/shared/maps';
 import {
+  UNLOCKED_WEAPON_ORDER,
   WEAPONS,
   WEAPON_ORDER,
   computeDamage,
   computeLifesteal,
   computePelletDirections,
+  createFullAmmoMap,
   verifyWeaponPasscode,
   type HitboxZone,
   type WeaponId,
@@ -88,7 +95,6 @@ import {
 
 type Status = 'ready' | 'playing' | 'paused' | 'gameover';
 const TIME_ATTACK_SECONDS = 90;
-const UNLOCKED_BASE_ORDER: readonly WeaponId[] = ['rifle', 'shotgun', 'dmr'];
 
 function createInitialHudStats(
   mode: GameMode = 'waves',
@@ -98,12 +104,7 @@ function createInitialHudStats(
     health: 100,
     weapon: startWeapon,
     ammo: WEAPONS[startWeapon].magazine,
-    ammos: {
-      rifle: WEAPONS.rifle.magazine,
-      shotgun: WEAPONS.shotgun.magazine,
-      dmr: WEAPONS.dmr.magazine,
-      minigun: WEAPONS.minigun.magazine,
-    },
+    ammos: createFullAmmoMap(),
     kills: 0,
     shots: 0,
     hits: 0,
@@ -141,6 +142,7 @@ export default function Game() {
     reload: () => void;
     heal: () => void;
     jump: () => void;
+    inspect: () => void;
     toggleCrouch: () => void;
     toggleAds: () => void;
     setFire: (down: boolean) => void;
@@ -150,6 +152,7 @@ export default function Game() {
     fullscreen: () => void;
     applyQuality: (q: GameSettings['quality']) => void;
     applyMap: (m: MapId) => void;
+    applyAgentSkin: (s: AgentSkinId) => void;
     applyEnemyHighlight: (enabled: boolean) => void;
   } | null>(null);
 
@@ -183,6 +186,7 @@ export default function Game() {
   const [scoresOpen, setScoresOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mapsOpen, setMapsOpen] = useState(false);
+  const [armoryOpen, setArmoryOpen] = useState(false);
   const [touchDismissed, setTouchDismissed] = useState(false);
 
   const [stats, setStats] = useState<HudStats>(() => createInitialHudStats('waves', 'rifle'));
@@ -238,12 +242,16 @@ export default function Game() {
 
   const updateSettings = useCallback((next: GameSettings) => {
     const prevMap = settingsRef.current.mapId;
+    const prevSkin = settingsRef.current.agentSkin;
     const clean = writeSettings(next);
     settingsRef.current = clean;
     setSettings(clean);
-    soundRef.current?.setConfig(clean.volume, clean.muted);
+    soundRef.current?.setConfig(clean.volume, clean.muted, clean.bgmEnabled);
     gameRef.current?.applyQuality(clean.quality);
     gameRef.current?.applyEnemyHighlight(clean.enemyHighlight);
+    if (clean.agentSkin !== prevSkin) {
+      gameRef.current?.applyAgentSkin(clean.agentSkin);
+    }
     if (clean.mapId !== prevMap) {
       gameRef.current?.applyMap(clean.mapId);
     }
@@ -253,9 +261,14 @@ export default function Game() {
     const loadedSettings = readSettings();
     const loadedScores = readLocalScores();
     settingsRef.current = loadedSettings;
-    soundRef.current?.setConfig(loadedSettings.volume, loadedSettings.muted);
+    soundRef.current?.setConfig(
+      loadedSettings.volume,
+      loadedSettings.muted,
+      loadedSettings.bgmEnabled,
+    );
     gameRef.current?.applyQuality(loadedSettings.quality);
     gameRef.current?.applyEnemyHighlight(loadedSettings.enemyHighlight);
+    gameRef.current?.applyAgentSkin(loadedSettings.agentSkin);
     gameRef.current?.applyMap(loadedSettings.mapId);
     queueMicrotask(() => {
       setSettings(loadedSettings);
@@ -326,10 +339,15 @@ export default function Game() {
     }
 
     const sound = new SoundEngine();
-    sound.setConfig(settingsRef.current.volume, settingsRef.current.muted);
+    sound.setConfig(
+      settingsRef.current.volume,
+      settingsRef.current.muted,
+      settingsRef.current.bgmEnabled,
+    );
     soundRef.current = sound;
     world.applyQuality(settingsRef.current.quality);
     world.setEnemyHighlight(settingsRef.current.enemyHighlight);
+    world.applyAgentSkin(settingsRef.current.agentSkin);
     let currentMap = world.loadMap(settingsRef.current.mapId);
 
     const { renderer, camera, weaponRig, bots } = world;
@@ -338,6 +356,9 @@ export default function Game() {
     let data: HudStats = createInitialHudStats(gameModeRef.current, startWeaponRef.current);
     let yaw = 0;
     let pitch = 0;
+    let swayX = 0;
+    let swayY = 0;
+    let inspectTimer = 0;
     let eyeHeight = STAND_EYE_HEIGHT;
     let playerFootY = 0;
     let verticalVel = 0;
@@ -379,6 +400,7 @@ export default function Game() {
     const _muzzleOrigin = new THREE.Vector3();
     const _rayDir = new THREE.Vector3();
     const _rayEnd = new THREE.Vector3();
+    const _hitNormal = new THREE.Vector3();
     const _botFrom = new THREE.Vector3();
     const _botTarget = new THREE.Vector3();
     const _botTo = new THREE.Vector3();
@@ -386,6 +408,16 @@ export default function Game() {
     const damageSlotDmg = new Int32Array(8);
     const damageSlotHs = new Uint8Array(8);
     const damageSlotPoints = Array.from({ length: 8 }, () => new THREE.Vector3());
+
+    function computeStereoPan(targetX: number, targetZ: number): number {
+      const dx = targetX - camera.position.x;
+      const dz = targetZ - camera.position.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.001) return 0;
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+      return Math.max(-1, Math.min(1, (dx * rightX + dz * rightZ) / len));
+    }
 
     function publish(immediate = true) {
       if (!immediate && elapsed - lastPublishAt < 0.062) return;
@@ -406,6 +438,13 @@ export default function Game() {
       });
     }
 
+    function triggerInspect() {
+      if (state !== 'playing' || ads || data.reloading) return;
+      inspectTimer = 1.65;
+      sound.playInspect();
+      showBanner(`🔍 KIỂM TRA VŨ KHÍ 3D · ${WEAPONS[data.weapon].code}`, 1300);
+    }
+
     function selectWeapon(next: WeaponId) {
       if (WEAPONS[next].passcode && !minigunUnlockedRef.current) {
         const wasPlaying = state === 'playing';
@@ -417,6 +456,7 @@ export default function Game() {
             document.exitPointerLock();
           } else {
             state = 'paused';
+            sound.setCombatState(false);
             setStatus('paused');
           }
         }
@@ -428,11 +468,13 @@ export default function Game() {
         world.setActiveWeaponModel(next);
         const wSpec = WEAPONS[next];
         world.updateWeaponAmmoBar(wSpec.magazine, wSpec.magazine, wSpec.infiniteAmmo);
+        sound.playWeaponSwitch();
         return;
       }
       if (state !== 'playing' && state !== 'paused') return;
       if (data.weapon === next) return;
       data.weapon = next;
+      inspectTimer = 0;
       const wSpec = WEAPONS[next];
       data.ammo = wSpec.infiniteAmmo ? wSpec.magazine : data.ammos[next];
       data.reloading = false;
@@ -512,12 +554,19 @@ export default function Game() {
         spawnCounter = 6;
         data.wave = 1;
         data.remaining = 6;
+        const starterKinds: BotKind[] = [
+          'striker',
+          'rusher',
+          'phantom',
+          'warden',
+          'striker',
+          mode === 'timeattack' ? 'rusher' : 'heavy',
+        ];
         for (let i = 0; i < bots.length; i++) {
           const b = bots[i];
           if (i < 6) {
             const p = mapSpawns[i % mapSpawns.length];
-            const kind: BotKind = mode === 'timeattack' && i === 5 ? 'rusher' : 'striker';
-            world.configureBotKind(b, kind);
+            world.configureBotKind(b, starterKinds[i]);
             b.group.position.set(p[0], 0, p[1]);
             b.health = b.maxHealth;
             b.dead = false;
@@ -566,6 +615,9 @@ export default function Game() {
       lastShot = -10;
       lastKillAt = -10;
       shotIndex = 0;
+      inspectTimer = 0;
+      swayX = 0;
+      swayY = 0;
       playerFootY = 0;
       verticalVel = 0;
       eyeHeight = STAND_EYE_HEIGHT;
@@ -590,6 +642,7 @@ export default function Game() {
 
     function finishMatch(cleared: boolean) {
       state = 'gameover';
+      sound.setCombatState(false);
       setMissionCleared(cleared);
       setStatus('gameover');
       saveScore(data);
@@ -604,6 +657,8 @@ export default function Game() {
 
     function enterPlayingDirect() {
       state = 'playing';
+      sound.unlockAudioFromGesture();
+      sound.setCombatState(true);
       world.syncAdsVisuals(ads, data.weapon, true);
       setStatus('playing');
       setNotice('');
@@ -611,6 +666,7 @@ export default function Game() {
     }
 
     function requestLockOrTouch() {
+      sound.unlockAudioFromGesture();
       if (settingsRef.current.touchControls) {
         enterPlayingDirect();
         return;
@@ -646,6 +702,7 @@ export default function Game() {
       mouseDown = false;
       ads = false;
       keys.clear();
+      sound.setCombatState(false);
       reset();
       state = 'ready';
       setStatus('ready');
@@ -657,6 +714,7 @@ export default function Game() {
         document.exitPointerLock();
       } else {
         state = 'paused';
+        sound.setCombatState(false);
         setStatus('paused');
         mouseDown = false;
         ads = false;
@@ -675,6 +733,7 @@ export default function Game() {
         return;
       }
       if (data.reloading || data.ammo >= spec.magazine) return;
+      inspectTimer = 0;
       data.reloading = true;
       reloadStartedAt = elapsed;
       reloadUntil = elapsed + spec.reloadSec;
@@ -682,8 +741,56 @@ export default function Game() {
       publish(true);
     }
 
+    function handleBotKilled(bot: BotActor, weaponCode: string, isHs: boolean): void {
+      bot.dead = true;
+      bot.deathAt = elapsed;
+      data.kills++;
+
+      if (elapsed - lastKillAt <= 4.5) {
+        data.streak++;
+      } else {
+        data.streak = 1;
+      }
+      lastKillAt = elapsed;
+      if (data.streak > data.maxStreak) data.maxStreak = data.streak;
+
+      const botSpec = BOT_SPECS[bot.kind];
+      const diffMult = DIFFICULTY_TUNING[difficultyRef.current].scoreMult;
+      const hsMult = isHs ? 1.5 : 1.0;
+      const comboMult = 1 + Math.min(1.5, (data.streak - 1) * 0.25);
+      const earned = Math.round(botSpec.scoreValue * hsMult * comboMult * diffMult);
+      data.points += earned;
+
+      const pan = computeStereoPan(bot.group.position.x, bot.group.position.z);
+      sound.playKill(isHs, data.streak, bot.kind === 'heavy' || bot.kind === 'warden', pan);
+
+      pushKillFeed(weaponCode, botSpec.label, isHs, earned);
+      world.spawnDeathBurst(bot.group.position.x, bot.group.position.z, botSpec.glowColor);
+
+      if (data.streak === 3) showBanner('🔥 CHUỖI LIÊN HOÀN ×3!', 1500);
+      else if (data.streak >= 5) showBanner(`⚡ HỦY DIỆT ×${data.streak}!`, 1600);
+
+      if (pickups.length < 6 && Math.random() < botSpec.dropChance) {
+        pickups.push({
+          id: pickupSeq++,
+          kind: Math.random() < 0.52 ? 'medkit' : 'ammo',
+          x: bot.group.position.x,
+          z: bot.group.position.z,
+        });
+      }
+
+      if (data.mode === 'waves') {
+        data.remaining = Math.max(0, data.remaining - 1);
+        bot.cooldown = waveQueue.length > 0 ? elapsed + 1.3 : Number.POSITIVE_INFINITY;
+      } else if (data.mode === 'timeattack') {
+        bot.cooldown = elapsed + 1.15;
+      } else {
+        bot.cooldown = elapsed + 2.8;
+      }
+    }
+
     /**
-     * Fast 2D ray-cylinder pre-filter: skips 13-mesh raycasting for any bot not near the bullet ray!
+     * Fast 2D ray-cylinder pre-filter: skips multi-mesh raycasting for any bot not near the bullet ray!
      */
     function findClosestBotHit(
       origin: THREE.Vector3,
@@ -707,7 +814,7 @@ export default function Game() {
           if (tProj < -1.0 || tProj * Math.sqrt(horizSq) > maxRange + 1.2) continue;
           const perpX = bx - dx * tProj;
           const perpZ = bz - dz * tProj;
-          const maxRad = 1.05 * BOT_SPECS[b.kind].scale;
+          const maxRad = 1.15 * BOT_SPECS[b.kind].scale;
           if (perpX * perpX + perpZ * perpZ > maxRad * maxRad) continue;
         }
         const hits = raycaster.intersectObjects(b.hitboxMeshes, false);
@@ -732,6 +839,7 @@ export default function Game() {
         return;
       }
 
+      inspectTimer = 0;
       triggerReleased = false;
       lastShot = now;
       if (!spec.infiniteAmmo) {
@@ -740,23 +848,23 @@ export default function Game() {
       }
       data.shots++;
 
-      if (spec.id === 'minigun') {
-        world.boostMinigunSpin();
-      }
+      world.triggerWeaponAction(spec.id);
 
       recoil = Math.min(
         1.35,
         recoil +
-          (spec.id === 'shotgun'
+          (spec.id === 'shotgun' || spec.id === 'revolver'
             ? 1.15
             : spec.id === 'dmr'
               ? 0.95
-              : spec.id === 'minigun'
+              : spec.id === 'smg' || spec.id === 'minigun'
                 ? 0.34
-                : 0.75),
+                : 0.72),
       );
       world.triggerMuzzleFlash(spec.tracerColor, ads);
-      world.spawnShellCasing();
+      if (spec.id !== 'plasma') {
+        world.spawnShellCasing();
+      }
       world.updateWeaponAmmoBar(data.ammo, spec.magazine, spec.infiniteAmmo);
       sound.playShot(spec.id);
 
@@ -817,7 +925,7 @@ export default function Game() {
 
           world.spawnImpact(
             validBotHit.point,
-            isHs ? '#ffe46b' : spec.lifesteal > 0 ? '#ff4d79' : '#ff8a59',
+            isHs ? '#ffe46b' : spec.lifesteal > 0 ? '#ff4d79' : spec.tracerColor,
             isHs ? 9 : 5,
           );
 
@@ -827,7 +935,6 @@ export default function Game() {
           damageSlotDmg[botIdx] += dmg;
           if (isHs) damageSlotHs[botIdx] = 1;
 
-          // Lifesteal mechanic: heal player immediately on hit!
           const stealHp = computeLifesteal(spec, zone);
           if (stealHp > 0) {
             const prevHp = data.health;
@@ -847,53 +954,52 @@ export default function Game() {
           if (isHs) landedHeadshot = true;
 
           if (!wasDead && bot.health <= 0) {
-            bot.dead = true;
-            bot.deathAt = elapsed;
-            data.kills++;
             forcePublish = true;
-
-            if (elapsed - lastKillAt <= 4.5) {
-              data.streak++;
-            } else {
-              data.streak = 1;
-            }
-            lastKillAt = elapsed;
-            if (data.streak > data.maxStreak) data.maxStreak = data.streak;
-
-            const botSpec = BOT_SPECS[bot.kind];
-            const diffMult = DIFFICULTY_TUNING[difficultyRef.current].scoreMult;
-            const hsMult = isHs ? 1.5 : 1.0;
-            const comboMult = 1 + Math.min(1.5, (data.streak - 1) * 0.25);
-            const earned = Math.round(botSpec.scoreValue * hsMult * comboMult * diffMult);
-            data.points += earned;
-
-            pushKillFeed(spec.code, botSpec.label, isHs, earned);
-            world.spawnDeathBurst(bot.group.position.x, bot.group.position.z, botSpec.glowColor);
-
-            if (data.streak === 3) showBanner('🔥 CHUỖI LIÊN HOÀN ×3!', 1500);
-            else if (data.streak >= 5) showBanner(`⚡ HỦY DIỆT ×${data.streak}!`, 1600);
-
-            if (pickups.length < 6 && Math.random() < botSpec.dropChance) {
-              pickups.push({
-                id: pickupSeq++,
-                kind: Math.random() < 0.52 ? 'medkit' : 'ammo',
-                x: bot.group.position.x,
-                z: bot.group.position.z,
-              });
-            }
-
-            if (data.mode === 'waves') {
-              data.remaining = Math.max(0, data.remaining - 1);
-              bot.cooldown = waveQueue.length > 0 ? elapsed + 1.3 : Number.POSITIVE_INFINITY;
-            } else if (data.mode === 'timeattack') {
-              bot.cooldown = elapsed + 1.15;
-            } else {
-              bot.cooldown = elapsed + 2.8;
-            }
+            handleBotKilled(bot, spec.code, isHs);
           }
           world.updateBotHealthBar(bot);
         } else if (obstacleHit) {
-          world.spawnImpact(obstacleHit.point, spec.tracerColor, 3);
+          if (obstacleHit.face) {
+            _hitNormal.copy(obstacleHit.face.normal).transformDirection(obstacleHit.object.matrixWorld);
+            world.spawnImpact(obstacleHit.point, spec.tracerColor, 4, _hitNormal);
+          } else {
+            world.spawnImpact(obstacleHit.point, spec.tracerColor, 4);
+          }
+        }
+
+        // HELIOS-PLASMA Thermonuclear AoE Splash Shockwave!
+        if (spec.splashRadius > 0 && (validBotHit || obstacleHit)) {
+          world.spawnPlasmaBlast(endPoint, spec.splashRadius, spec.tracerColor);
+          const directBotIdx =
+            validBotHit && !blocked ? (validBotHit.object.userData.botIndex as number) : -1;
+          for (let bIdx = 0; bIdx < bots.length; bIdx++) {
+            if (bIdx === directBotIdx) continue;
+            const b = bots[bIdx];
+            if (b.dead || !b.group.visible) continue;
+            const dSplash = Math.hypot(
+              b.group.position.x - endPoint.x,
+              b.group.position.z - endPoint.z,
+            );
+            if (dSplash <= spec.splashRadius) {
+              const splashDmg = Math.max(
+                6,
+                Math.round(spec.splashDamage * (1 - (dSplash / spec.splashRadius) * 0.45)),
+              );
+              if (damageSlotDmg[bIdx] === 0) {
+                damageSlotPoints[bIdx].set(b.group.position.x, 1.5, b.group.position.z);
+              }
+              damageSlotDmg[bIdx] += splashDmg;
+              const wasDead = b.dead;
+              b.health -= splashDmg;
+              b.hitFlash = 0.18;
+              landedAny = true;
+              if (!wasDead && b.health <= 0) {
+                forcePublish = true;
+                handleBotKilled(b, spec.code, false);
+              }
+              world.updateBotHealthBar(b);
+            }
+          }
         }
       }
 
@@ -928,6 +1034,8 @@ export default function Game() {
       const sens = 0.0022 * settingsRef.current.sensitivity * (ads ? 0.58 : 1);
       yaw -= dx * sens;
       pitch = THREE.MathUtils.clamp(pitch - dy * sens, -1.32, 1.32);
+      swayX = THREE.MathUtils.clamp(swayX - dx * 0.00028, -0.045, 0.045);
+      swayY = THREE.MathUtils.clamp(swayY + dy * 0.00028, -0.035, 0.035);
       camera.rotation.set(pitch, yaw, 0);
     }
 
@@ -936,6 +1044,7 @@ export default function Game() {
         enterPlayingDirect();
       } else if (state === 'playing' && !settingsRef.current.touchControls) {
         state = 'paused';
+        sound.setCombatState(false);
         setStatus('paused');
         mouseDown = false;
         ads = false;
@@ -950,12 +1059,14 @@ export default function Game() {
     }
 
     function onDown(e: MouseEvent) {
+      sound.unlockAudioFromGesture();
       if (state !== 'playing' || passcodeOpenRef.current) return;
       if (e.button === 0) {
         mouseDown = true;
         triggerReleased = true;
         shoot(elapsed);
       } else if (e.button === 2) {
+        inspectTimer = 0;
         ads = true;
         world.syncAdsVisuals(true, data.weapon, true);
         publish(true);
@@ -975,7 +1086,7 @@ export default function Game() {
 
     function onWheel(e: WheelEvent) {
       if (state !== 'playing' || passcodeOpenRef.current) return;
-      const cycle = minigunUnlockedRef.current ? WEAPON_ORDER : UNLOCKED_BASE_ORDER;
+      const cycle = minigunUnlockedRef.current ? WEAPON_ORDER : UNLOCKED_WEAPON_ORDER;
       const curIdx = Math.max(0, cycle.indexOf(data.weapon));
       const nextIdx = (curIdx + (e.deltaY > 0 ? 1 : -1) + cycle.length) % cycle.length;
       selectWeapon(cycle[nextIdx]);
@@ -986,6 +1097,7 @@ export default function Game() {
     }
 
     function onKeyDown(e: KeyboardEvent) {
+      sound.unlockAudioFromGesture();
       if (passcodeOpenRef.current) return;
       if (state !== 'playing') return;
       if (
@@ -1007,6 +1119,7 @@ export default function Game() {
       if (e.repeat) return;
       if (e.code === 'KeyR') reload();
       else if (e.code === 'KeyQ') heal();
+      else if (e.code === 'KeyF') triggerInspect();
       else if (e.code === 'Space') jump();
       else if (e.code === 'KeyC') {
         crouching = !crouching;
@@ -1015,9 +1128,12 @@ export default function Game() {
         crouching = true;
         publish(true);
       } else if (e.code === 'Digit1') selectWeapon('rifle');
-      else if (e.code === 'Digit2') selectWeapon('shotgun');
-      else if (e.code === 'Digit3') selectWeapon('dmr');
-      else if (e.code === 'Digit4') selectWeapon('minigun');
+      else if (e.code === 'Digit2') selectWeapon('smg');
+      else if (e.code === 'Digit3') selectWeapon('shotgun');
+      else if (e.code === 'Digit4') selectWeapon('dmr');
+      else if (e.code === 'Digit5') selectWeapon('revolver');
+      else if (e.code === 'Digit6') selectWeapon('plasma');
+      else if (e.code === 'Digit7') selectWeapon('minigun');
       else if (e.code === 'Escape' && settingsRef.current.touchControls) pauseGame();
     }
 
@@ -1074,12 +1190,14 @@ export default function Game() {
       reload,
       heal,
       jump,
+      inspect: triggerInspect,
       toggleCrouch: () => {
         crouching = !crouching;
         publish(true);
       },
       toggleAds: () => {
         ads = !ads;
+        if (ads) inspectTimer = 0;
         world.syncAdsVisuals(ads, data.weapon, state === 'playing');
         publish(true);
       },
@@ -1094,6 +1212,7 @@ export default function Game() {
       fullscreen: fullscreenToggle,
       applyQuality: q => world.applyQuality(q),
       applyMap,
+      applyAgentSkin: skinId => world.applyAgentSkin(skinId),
       applyEnemyHighlight: enabled => world.setEnemyHighlight(enabled),
     };
 
@@ -1148,6 +1267,7 @@ export default function Game() {
         // Vertical jump & crouch smoothing
         const targetEye = crouching ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT;
         eyeHeight = THREE.MathUtils.lerp(eyeHeight, targetEye, Math.min(1, dt * 12));
+
         if (playerFootY > 0 || verticalVel !== 0) {
           playerFootY += verticalVel * dt;
           verticalVel -= GRAVITY * dt;
@@ -1165,7 +1285,7 @@ export default function Game() {
           camera.updateProjectionMatrix();
         }
 
-        // Horizontal movement
+        // Horizontal movement (SMGs enjoy faster ADS strafe speed via adsMoveMult!)
         const keyFwd =
           Number(keys.has('KeyW') || keys.has('ArrowUp')) -
           Number(keys.has('KeyS') || keys.has('ArrowDown'));
@@ -1179,7 +1299,13 @@ export default function Game() {
         const normStrafe = mag > 1 ? rawStrafe / mag : rawStrafe;
 
         const sprinting = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && !crouching && !ads;
-        const baseSpeed = crouching ? 3.1 : ads ? 3.7 : sprinting ? 8.1 : 5.4;
+        const baseSpeed = crouching
+          ? 3.1
+          : ads
+            ? 5.4 * activeSpec.adsMoveMult
+            : sprinting
+              ? 8.1
+              : 5.4;
 
         const cosYaw = Math.cos(yaw);
         const sinYaw = Math.sin(yaw);
@@ -1221,37 +1347,54 @@ export default function Game() {
           }
         }
 
-        // Precision ADS Sight Alignment
+        // Precision ADS Sight Alignment + Mouse Sway + [F] 3D Weapon Inspect!
         recoil = Math.max(0, recoil - dt * 7.2);
+        swayX = THREE.MathUtils.lerp(swayX, 0, Math.min(1, dt * 10));
+        swayY = THREE.MathUtils.lerp(swayY, 0, Math.min(1, dt * 10));
+        if (inspectTimer > 0) {
+          inspectTimer = Math.max(0, inspectTimer - dt);
+        }
+        const inspectWave = inspectTimer > 0 ? Math.sin((inspectTimer / 1.65) * Math.PI) : 0;
+
         world.syncAdsVisuals(ads, data.weapon, true);
 
-        const targetRigX = ads ? 0.0 : 0.36;
+        const targetRigX = (ads ? 0.0 : 0.36 - inspectWave * 0.17) + (ads ? 0 : swayX);
         const targetRigY =
-          (ads ? -0.242 : -0.38) -
+          (ads ? -0.242 : -0.38 + inspectWave * 0.085) -
           recoil * (ads ? 0.014 : 0.052) +
+          (ads ? 0 : swayY) +
           (mag > 0.1 && playerFootY <= 0.02
             ? Math.sin(elapsed * (sprinting ? 13 : 9.5)) * (ads ? 0.0025 : 0.011)
             : 0) -
           (data.reloading ? 0.16 : 0);
-        const targetRigZ = (ads ? -0.47 : -0.76) + recoil * (ads ? 0.045 : 0.095);
+        const targetRigZ =
+          (ads ? -0.47 : -0.76 + inspectWave * 0.07) + recoil * (ads ? 0.045 : 0.095);
 
         weaponRig.position.x = THREE.MathUtils.lerp(weaponRig.position.x, targetRigX, dt * 16);
         weaponRig.position.y = THREE.MathUtils.lerp(weaponRig.position.y, targetRigY, dt * 17);
         weaponRig.position.z = THREE.MathUtils.lerp(weaponRig.position.z, targetRigZ, dt * 17);
         weaponRig.rotation.y = THREE.MathUtils.lerp(
           weaponRig.rotation.y,
-          ads ? 0 : -0.05,
-          dt * 15,
+          ads ? 0 : -0.05 + inspectWave * 0.62,
+          dt * 12,
         );
         weaponRig.rotation.z = THREE.MathUtils.lerp(
           weaponRig.rotation.z,
-          data.reloading ? -0.44 : normStrafe * (ads ? -0.008 : -0.032) - (ads ? 0 : 0.02),
-          dt * 8,
+          data.reloading
+            ? -0.44
+            : inspectWave > 0.01
+              ? inspectWave * 0.42
+              : normStrafe * (ads ? -0.008 : -0.032) - (ads ? 0 : 0.02),
+          dt * 9,
         );
         weaponRig.rotation.x = THREE.MathUtils.lerp(
           weaponRig.rotation.x,
-          data.reloading ? -0.26 : ads ? recoil * 0.01 : -0.02 + recoil * 0.075,
-          dt * 8,
+          data.reloading
+            ? -0.26
+            : ads
+              ? recoil * 0.01
+              : -0.02 + recoil * 0.075 + inspectWave * 0.16,
+          dt * 9,
         );
 
         // Supply Pickup collection
@@ -1263,12 +1406,7 @@ export default function Game() {
               if (data.medkits < 5) data.medkits++;
               else data.health = Math.min(100, data.health + 25);
             } else {
-              data.ammos = {
-                rifle: WEAPONS.rifle.magazine,
-                shotgun: WEAPONS.shotgun.magazine,
-                dmr: WEAPONS.dmr.magazine,
-                minigun: WEAPONS.minigun.magazine,
-              };
+              data.ammos = createFullAmmoMap();
               data.ammo = data.ammos[data.weapon];
               data.reloading = false;
               const curSpec = WEAPONS[data.weapon];
@@ -1280,7 +1418,7 @@ export default function Game() {
             showBanner(
               p.kind === 'medkit'
                 ? '✚ TIẾP TẾ BỘ CỨU THƯƠNG (+50 PTS)'
-                : '⚡ ĐẦY ĐẠN TOÀN BỘ VŨ KHÍ & +15 HP',
+                : '⚡ ĐẦY ĐẠN TOÀN BỘ 7 VŨ KHÍ & +15 HP',
               1700,
             );
             publish(true);
@@ -1385,10 +1523,10 @@ export default function Game() {
           const dist = direction.length();
           bot.group.rotation.y = Math.atan2(direction.x, direction.z);
 
-          const limbAmp = dist > botSpec.stopDistance ? 0.34 : 0.05;
+          const limbAmp = dist > botSpec.stopDistance ? 0.36 : 0.06;
           for (let lIdx = 0; lIdx < bot.limbs.length; lIdx++) {
             bot.limbs[lIdx].rotation.x =
-              Math.sin(elapsed * 7.5 + bot.phase + (lIdx % 2 ? Math.PI : 0)) * limbAmp;
+              Math.sin(elapsed * 7.8 + bot.phase + (lIdx % 2 ? Math.PI : 0)) * limbAmp;
           }
 
           if (dist > botSpec.stopDistance) {
@@ -1428,8 +1566,9 @@ export default function Game() {
               bot.group.position.z = nz;
             }
           } else {
+            const strafeSpeed = bot.kind === 'phantom' ? 1.15 : 0.52;
             const strafeX =
-              bot.group.position.x + Math.cos(elapsed * 1.5 + bot.phase) * dt * 0.48;
+              bot.group.position.x + Math.cos(elapsed * 1.7 + bot.phase) * dt * strafeSpeed;
             if (
               !collides(
                 strafeX,
@@ -1462,6 +1601,8 @@ export default function Game() {
             const blocked = obsHits.length > 0 && obsHits[0].distance < distance - 0.25;
 
             if (!blocked) {
+              const pan = computeStereoPan(bot.group.position.x, bot.group.position.z);
+              sound.playEnemyShot(bot.kind, pan);
               world.spawnTracer(_botFrom, _botTarget, botSpec.glowColor);
               const dmg = Math.max(1, Math.round(botSpec.damage * diff.damageMult));
               data.health = Math.max(0, data.health - dmg);
@@ -1472,7 +1613,7 @@ export default function Game() {
               );
               const relDeg = ((worldBearing + yaw) * 180) / Math.PI;
               flashHurt(relDeg);
-              sound.playHurt();
+              sound.playHurt(pan);
               publish(true);
             }
             if (data.health <= 0) {
@@ -1593,12 +1734,14 @@ export default function Game() {
 
   function stepMap(delta: number) {
     if (status === 'playing' || status === 'paused') return;
+    soundRef.current?.playUiClick();
     const idx = MAP_ORDER.indexOf(settings.mapId);
     const nextIdx = (idx + delta + MAP_ORDER.length) % MAP_ORDER.length;
     updateSettings({ ...settings, mapId: MAP_ORDER[nextIdx] });
   }
 
   function handleSelectArsenalWeapon(id: WeaponId) {
+    soundRef.current?.unlockAudioFromGesture();
     if (WEAPONS[id].passcode && !minigunUnlockedRef.current) {
       openPasscodeModal(false);
       return;
@@ -1658,9 +1801,9 @@ export default function Game() {
           <div>
             <div className="brand-name">
               AIM<span>FORGE</span>
-              <i>5.1</i>
+              <i>6.0</i>
             </div>
-            <div className="brand-sub">11 REALISTIC PBR MAPS · VULCAN-X6 ENGINE</div>
+            <div className="brand-sub">7 VŨ KHÍ 3D · 5 CHỦNG ĐỊCH · ÂM THANH 3D</div>
           </div>
         </div>
 
@@ -1669,30 +1812,59 @@ export default function Game() {
             type="button"
             className="theme-pill-btn"
             disabled={status === 'playing' || status === 'paused'}
-            onClick={() => setMapsOpen(true)}
+            onClick={() => {
+              soundRef.current?.playUiClick();
+              setMapsOpen(true);
+            }}
             title="Mở danh sách 11 Bản đồ chiến đấu"
           >
             <MapIcon size={13} /> #{String(activeMap.index).padStart(2, '0')} · {activeMap.name}
           </button>
           <span className="top-divider" />
+          <button
+            type="button"
+            className="theme-pill-btn armory-pill-btn"
+            disabled={status === 'playing'}
+            onClick={() => {
+              soundRef.current?.playUiClick();
+              setArmoryOpen(true);
+            }}
+            title="Mở Kho Súng 7 Vũ Khí & Nhân Vật 3D"
+          >
+            <Crosshair size={13} /> KHO SÚNG (7) · {inspectedWeapon.code}
+          </button>
+          <span className="top-divider" />
           <span className="quality-tag">
             <Sparkles size={12} />{' '}
             {settings.quality === 'ultra'
-              ? 'HDR BLOOM'
+              ? 'INSTANCED HDR'
               : settings.quality === 'high'
                 ? 'CAO CẤP'
-                : 'TỐI ƯU FPS'}
+                : 'SIÊU MƯỢT'}
           </span>
         </div>
 
         <div className="top-actions">
           <button
+            title={settings.bgmEnabled ? 'Tắt nhạc nền điện tử' : 'Bật nhạc nền điện tử'}
+            className={settings.bgmEnabled && !settings.muted ? 'active-icon-btn' : ''}
+            onClick={() => {
+              soundRef.current?.unlockAudioFromGesture();
+              updateSettings({ ...settings, bgmEnabled: !settings.bgmEnabled });
+            }}
+          >
+            <Music size={16} />
+          </button>
+          <button
             title={settings.muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
-            onClick={() => updateSettings({ ...settings, muted: !settings.muted })}
+            onClick={() => {
+              soundRef.current?.unlockAudioFromGesture();
+              updateSettings({ ...settings, muted: !settings.muted });
+            }}
           >
             {settings.muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
           </button>
-          <button title="Đồ hoạ, Bản đồ & Điều khiển" onClick={() => setSettingsOpen(true)}>
+          <button title="Đồ hoạ, Âm thanh & Điều khiển" onClick={() => setSettingsOpen(true)}>
             <Sliders size={17} />
           </button>
           <button
@@ -1764,7 +1936,7 @@ export default function Game() {
                     : 'BÁO CÁO SAU TRẬN ĐẤU'
                   : status === 'paused'
                     ? 'TẠM DỪNG MÔ PHỎNG'
-                    : '11 ĐẤU TRƯỜNG PBR · SÚNG SÁU NÒNG BÍ MẬT'}
+                    : 'KHO SÚNG 7 VŨ KHÍ · NHÂN VẬT 3D MỚI · ÂM THANH 3D'}
               </div>
 
               <h1>
@@ -1846,7 +2018,7 @@ export default function Game() {
                     {
                       id: 'waves',
                       title: 'CHIẾN DỊCH WAVE',
-                      sub: 'Đợt tấn công tăng dần & Boss Titan',
+                      sub: '5 chủng địch 3D & Boss Titan',
                       Icon: Layers,
                     },
                     {
@@ -1858,7 +2030,7 @@ export default function Game() {
                     {
                       id: 'endless',
                       title: 'HUẤN LUYỆN TỰ DO',
-                      sub: 'Không giới hạn thời gian · Luyện tâm',
+                      sub: 'Không giới hạn thời gian · Thử 7 súng',
                       Icon: InfinityIcon,
                     },
                   ] as const
@@ -1869,6 +2041,7 @@ export default function Game() {
                     disabled={status === 'paused'}
                     className={`mode-tile ${gameMode === id ? 'selected' : ''}`}
                     onClick={() => {
+                      soundRef.current?.playUiClick();
                       gameModeRef.current = id;
                       setGameMode(id);
                     }}
@@ -1898,6 +2071,7 @@ export default function Game() {
                     disabled={status === 'paused'}
                     className={difficulty === value ? 'selected' : ''}
                     onClick={() => {
+                      soundRef.current?.playUiClick();
                       difficultyRef.current = value;
                       setDifficulty(value);
                     }}
@@ -1936,6 +2110,17 @@ export default function Game() {
                 )}
                 <button
                   type="button"
+                  className="square-btn wide armory-launch-btn"
+                  onClick={() => {
+                    soundRef.current?.playUiClick();
+                    setArmoryOpen(true);
+                  }}
+                  title="Mở Kho Súng 7 Vũ Khí & Nhân Vật Đặc Vụ"
+                >
+                  <Crosshair size={16} /> KHO SÚNG
+                </button>
+                <button
+                  type="button"
                   className="square-btn"
                   disabled={status === 'paused'}
                   onClick={() => setMapsOpen(true)}
@@ -1947,7 +2132,7 @@ export default function Game() {
                   type="button"
                   className="square-btn"
                   onClick={() => setSettingsOpen(true)}
-                  title="Cài đặt Đồ hoạ & Tâm ngắm"
+                  title="Cài đặt Đồ hoạ, Âm thanh & Tâm ngắm"
                 >
                   <Sliders size={18} />
                 </button>
@@ -1963,7 +2148,7 @@ export default function Game() {
 
               <div className="deck-links">
                 <span className="offline-ready">
-                  <i /> 100% OFFLINE · ĐÃ TỐI ƯU HÓA ENGINE ZERO-GC
+                  <i /> 100% OFFLINE · INSTANCED GPU · ZERO-GC ENGINE
                 </span>
                 <button type="button" className="text-link-btn" onClick={() => setScoresOpen(true)}>
                   <Trophy size={14} /> HỒ SƠ &amp; KỶ LỤC ({savedScores.length}) ↗
@@ -1978,7 +2163,7 @@ export default function Game() {
               )}
             </div>
 
-            {/* Right Column: Post-Match Debrief OR Interactive 4-Weapon Loadout Inspector */}
+            {/* Right Column: Post-Match Debrief OR Interactive 7-Weapon Arsenal Inspector */}
             <aside className="intel-deck">
               {status === 'gameover' ? (
                 <div className="debrief-card">
@@ -2027,11 +2212,20 @@ export default function Game() {
               ) : (
                 <div className="arsenal-card">
                   <div className="intel-head">
-                    <span>KHO VŨ KHÍ QUANG HỌC</span>
-                    <small>PHÍM 1 · 2 · 3 · 4 TRONG TRẬN</small>
+                    <span>KHO VŨ KHÍ 7 KHẨU (PHÍM 1–7)</span>
+                    <button
+                      type="button"
+                      className="armory-inline-btn"
+                      onClick={() => {
+                        soundRef.current?.playUiClick();
+                        setArmoryOpen(true);
+                      }}
+                    >
+                      MỞ KHO SÚNG &amp; NHÂN VẬT ↗
+                    </button>
                   </div>
 
-                  <div className="arsenal-tabs">
+                  <div className="arsenal-tabs seven-grid">
                     {WEAPON_ORDER.map(id => {
                       const w = WEAPONS[id];
                       const locked = Boolean(w.passcode && !minigunUnlocked);
@@ -2042,11 +2236,12 @@ export default function Game() {
                           className={`${startWeapon === id ? 'active' : ''} ${
                             w.infiniteAmmo ? 'vip-tab' : ''
                           }`}
+                          style={{ '--tab-accent': w.accentHex } as React.CSSProperties}
                           onClick={() => handleSelectArsenalWeapon(id)}
                         >
                           <small>[{w.slot}]</small>
-                          {locked ? <Lock size={11} /> : w.infiniteAmmo ? <Unlock size={11} /> : null}
-                          {w.code}
+                          {locked ? <Lock size={10} /> : w.infiniteAmmo ? <Unlock size={10} /> : null}
+                          {w.code.split('-')[0]}
                         </button>
                       );
                     })}
@@ -2055,7 +2250,9 @@ export default function Game() {
                   <div className="weapon-detail">
                     <div className="wd-title">
                       <b>{inspectedWeapon.code}</b>
-                      <span>{inspectedWeapon.label}</span>
+                      <span>
+                        {inspectedWeapon.label} · {inspectedWeapon.perkTag}
+                      </span>
                     </div>
                     <p>{inspectedWeapon.description}</p>
 
@@ -2093,17 +2290,19 @@ export default function Game() {
                   </div>
 
                   <div className="threat-intel">
-                    <small>MỤC TIÊU VIỀN PHÁT QUANG ĐỘ TƯƠNG PHẢN CAO</small>
+                    <small>
+                      GIÁP ĐẶC VỤ: {AGENT_SKINS[settings.agentSkin].label.toUpperCase()} · 5 CHỦNG
+                      ĐỊCH 3D
+                    </small>
                     <div className="threat-chips">
-                      <span>
-                        <i style={{ background: '#ff6b35' }} /> STRIKER · 100 HP
-                      </span>
-                      <span>
-                        <i style={{ background: '#ffe03d' }} /> RUSHER · CƠ ĐỘNG
-                      </span>
-                      <span>
-                        <i style={{ background: '#ff2e7e' }} /> TITAN · 240 HP
-                      </span>
+                      {BOT_ORDER.map(kind => {
+                        const b = BOT_SPECS[kind];
+                        return (
+                          <span key={kind}>
+                            <i style={{ background: b.glowColor }} /> {b.label} · {b.maxHealth}HP
+                          </span>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
@@ -2176,6 +2375,27 @@ export default function Game() {
         </div>
       )}
 
+      {armoryOpen && (
+        <ArmoryModal
+          selectedWeapon={startWeapon}
+          minigunUnlocked={minigunUnlocked}
+          agentSkin={settings.agentSkin}
+          onSelectWeapon={id => {
+            if (WEAPONS[id].passcode && !minigunUnlockedRef.current) {
+              setArmoryOpen(false);
+              openPasscodeModal(false);
+              return;
+            }
+            handleSelectArsenalWeapon(id);
+          }}
+          onSelectSkin={skinId => {
+            soundRef.current?.playUiClick();
+            updateSettings({ ...settings, agentSkin: skinId });
+          }}
+          onClose={() => setArmoryOpen(false)}
+        />
+      )}
+
       {mapsOpen && (
         <MapSelectorModal
           selectedMapId={settings.mapId}
@@ -2216,26 +2436,26 @@ export default function Game() {
             </span>
           </div>
           <div>
-            <span className="key-icon">1-4</span>
+            <span className="key-icon">1-7</span>
             <span>
-              <b>PHÍM 1 · 2 · 3 · 4</b>
-              <small>[4] SÁU NÒNG BÍ MẬT</small>
+              <b>KHO SÚNG 7 KHẨU</b>
+              <small>[7] SÁU NÒNG BÍ MẬT</small>
             </span>
           </div>
           <div>
-            <span className="key-icon">R/Q</span>
+            <span className="key-icon">R/Q/F</span>
             <span>
-              <b>NẠP ĐẠN / +35 HP</b>
+              <b>NẠP / +HP / XOAY SÚNG</b>
               <small>ESC TẠM DỪNG</small>
             </span>
           </div>
         </div>
         <div className="bottom-right">
           <Headphones size={15} />
-          <span>ÂM THANH 3D TỔNG HỢP</span>
+          <span>3D SPATIAL AUDIO + SYNTH BGM</span>
           <i />
           <b>
-            <Flame size={13} /> <Zap size={13} /> AIMFORGE 5.1 · VULCAN-X6 PBR
+            <Flame size={13} /> <Zap size={13} /> AIMFORGE 6.0 · INSTANCED PBR
           </b>
         </div>
       </footer>
