@@ -35,9 +35,9 @@ import {
   pickEndlessBotKind,
 } from '../src/shared/bots.ts';
 import { computeCareerProfile, computeMatchXp, isScore, sortScores } from '../src/lib/scores.ts';
-import { sanitizeSettings } from '../src/lib/settings.ts';
-import { SoundEngine } from '../src/game/audio.ts';
-import { readFileSync } from 'node:fs';
+import { DEFAULT_SETTINGS, sanitizeSettings } from '../src/lib/settings.ts';
+import { SoundEngine, synthesizeBgmLoopWav, synthesizeWeaponPcm } from '../src/game/audio.ts';
+import { existsSync, readFileSync } from 'node:fs';
 
 test('all 11 maps (including 10 brand-new maps) have valid non-colliding spawns and cover geometry', () => {
   assert.equal(MAP_ORDER.length, 11);
@@ -271,7 +271,20 @@ test('5 character classes, 4 agent skins, BGM settings, and career XP progressio
   assert.equal(clean.showDamageNumbers, false);
 });
 
-test('SoundEngine unlocks cleanly, disconnects ephemeral nodes, and deprecated Three.js APIs are absent', () => {
+test('PCM WAV weapon gunshots, dual BGM loops, SoundEngine HTMLAudio pools, and app icons validate', () => {
+  assert.equal(DEFAULT_SETTINGS.bgmEnabled, true, 'BGM must be enabled by default');
+  assert.equal(DEFAULT_SETTINGS.muted, false, 'Audio must not be muted by default');
+  assert.equal(
+    existsSync(new URL('../public/icon.svg', import.meta.url)),
+    true,
+    'public/icon.svg must exist',
+  );
+  assert.equal(
+    existsSync(new URL('../src/app/icon.svg', import.meta.url)),
+    true,
+    'src/app/icon.svg must exist',
+  );
+
   const gameSrc = readFileSync(new URL('../src/app/Game.tsx', import.meta.url), 'utf8');
   const worldSrc = readFileSync(new URL('../src/game/world.ts', import.meta.url), 'utf8');
   assert.equal(gameSrc.includes('THREE.Clock'), false, 'THREE.Clock must be replaced by THREE.Timer');
@@ -283,106 +296,77 @@ test('SoundEngine unlocks cleanly, disconnects ephemeral nodes, and deprecated T
   );
   assert.equal(worldSrc.includes('PCFShadowMap'), true, 'PCFShadowMap must be used');
 
-  let startedNodes = 0;
-  let disconnectedNodes = 0;
-  const makeParam = () => ({
-    value: 0,
-    setValueAtTime() {},
-    linearRampToValueAtTime() {},
-    exponentialRampToValueAtTime() {},
-    setTargetAtTime() {},
-    cancelScheduledValues() {},
-  });
-  const makeNode = () => ({
-    connect() {},
-    disconnect() {
-      disconnectedNodes++;
-    },
-  });
+  // Verify all 7 weapons generate loud, distinct, non-silent PCM waveforms
+  for (const w of WEAPON_ORDER) {
+    const pcm = synthesizeWeaponPcm(w, 16000);
+    assert.ok(pcm.length >= 1600, `${w} PCM must have audible duration`);
+    let peak = 0;
+    let sumSq = 0;
+    for (let i = 0; i < pcm.length; i++) {
+      const abs = Math.abs(pcm[i]);
+      if (abs > peak) peak = abs;
+      sumSq += pcm[i] * pcm[i];
+    }
+    const rms = Math.sqrt(sumSq / pcm.length);
+    assert.ok(peak > 0.6, `${w} peak amplitude (${peak.toFixed(2)}) must be strong`);
+    assert.ok(rms > 0.05, `${w} RMS energy (${rms.toFixed(3)}) must be clearly audible`);
+  }
 
-  class FakeAudioContext {
-    state = 'suspended';
-    currentTime = 0.25;
-    sampleRate = 44100;
-    destination = makeNode();
-    resume() {
-      this.state = 'running';
+  // Verify both Lobby & Combat BGM loops encode valid stereo RIFF WAVE files with strong energy
+  for (const combat of [false, true]) {
+    const wav = synthesizeBgmLoopWav(combat, 8000);
+    const dv = new DataView(wav);
+    assert.equal(
+      String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3)),
+      'RIFF',
+    );
+    assert.equal(
+      String.fromCharCode(dv.getUint8(8), dv.getUint8(9), dv.getUint8(10), dv.getUint8(11)),
+      'WAVE',
+    );
+    let maxSample = 0;
+    for (let byte = 44; byte < wav.byteLength; byte += 16) {
+      const s = Math.abs(dv.getInt16(byte, true));
+      if (s > maxSample) maxSample = s;
+    }
+    assert.ok(maxSample > 8000, `BGM (combat=${combat}) must have strong audible signal`);
+  }
+
+  // Verify SoundEngine plays every weapon, spatial SFX, and switches Lobby <-> Combat BGM cleanly
+  let playCalls = 0;
+  let loopPlays = 0;
+  let createdBlobs = 0;
+  let revokedBlobs = 0;
+
+  class FakeAudio {
+    src;
+    loop = false;
+    preload = 'none';
+    volume = 1;
+    currentTime = 0;
+    playbackRate = 1;
+    paused = true;
+    constructor(src = '') {
+      this.src = src;
+    }
+    play() {
+      this.paused = false;
+      playCalls++;
+      if (this.loop) loopPlays++;
       return Promise.resolve();
     }
-    close() {
-      this.state = 'closed';
-      return Promise.resolve();
-    }
-    createGain() {
-      return { ...makeNode(), gain: makeParam() };
-    }
-    createDynamicsCompressor() {
-      return {
-        ...makeNode(),
-        threshold: makeParam(),
-        knee: makeParam(),
-        ratio: makeParam(),
-        attack: makeParam(),
-        release: makeParam(),
-      };
-    }
-    createWaveShaper() {
-      return { ...makeNode(), curve: null, oversample: 'none' };
-    }
-    createStereoPanner() {
-      return { ...makeNode(), pan: makeParam() };
-    }
-    createBiquadFilter() {
-      return { ...makeNode(), type: 'lowpass', frequency: makeParam(), Q: makeParam() };
-    }
-    createBuffer(_ch, len, sr) {
-      const arr = new Float32Array(len);
-      return {
-        duration: len / sr,
-        getChannelData() {
-          return arr;
-        },
-      };
-    }
-    createOscillator() {
-      const node = {
-        ...makeNode(),
-        type: 'sine',
-        frequency: makeParam(),
-        onended: null,
-        start() {
-          startedNodes++;
-        },
-        stop() {
-          if (typeof this.onended === 'function') this.onended();
-        },
-      };
-      return node;
-    }
-    createBufferSource() {
-      const node = {
-        ...makeNode(),
-        buffer: null,
-        onended: null,
-        start() {
-          startedNodes++;
-          if (this.buffer && this.buffer.duration < 0.01 && typeof this.onended === 'function') {
-            this.onended();
-          }
-        },
-        stop() {
-          if (typeof this.onended === 'function') this.onended();
-        },
-      };
-      return node;
+    pause() {
+      this.paused = true;
     }
   }
 
-  // Simulate browser window & document for SoundEngine
   const prevWin = globalThis.window;
   const prevDoc = globalThis.document;
+  const prevAudio = globalThis.Audio;
+  const origCreateObj = URL.createObjectURL;
+  const origRevokeObj = URL.revokeObjectURL;
+
   globalThis.window = {
-    AudioContext: FakeAudioContext,
     addEventListener() {},
     removeEventListener() {},
   };
@@ -391,13 +375,18 @@ test('SoundEngine unlocks cleanly, disconnects ephemeral nodes, and deprecated T
     addEventListener() {},
     removeEventListener() {},
   };
+  globalThis.Audio = FakeAudio;
+  URL.createObjectURL = () => `blob:test-${++createdBlobs}`;
+  URL.revokeObjectURL = () => {
+    revokedBlobs++;
+  };
 
   try {
     const engine = new SoundEngine();
-    engine.setConfig(0.85, false, false);
+    engine.setConfig(0.85, false, true);
     engine.unlockAudioFromGesture();
+    engine.setCombatState(true);
 
-    // Test every weapon profile + spatial enemy fire + kill + UI sounds
     for (const w of WEAPON_ORDER) {
       engine.lastShotAt = -100;
       engine.playShot(w);
@@ -411,13 +400,18 @@ test('SoundEngine unlocks cleanly, disconnects ephemeral nodes, and deprecated T
     engine.playReloadDone();
     engine.playFootstep(true);
     engine.playHurt(0.6);
+    engine.setCombatState(false);
     engine.dispose();
 
-    assert.ok(startedNodes > 20, 'SoundEngine must synthesize all weapon & combat voices');
-    assert.ok(disconnectedNodes > 10, 'SoundEngine must disconnect finished nodes cleanly');
+    assert.ok(loopPlays >= 2, 'Both Lobby and Combat BGM tracks must play');
+    assert.ok(playCalls >= 18, 'All 7 weapons and combat SFX must play');
+    assert.equal(revokedBlobs, createdBlobs, 'All Blob URLs must be revoked on dispose');
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;
+    globalThis.Audio = prevAudio;
+    URL.createObjectURL = origCreateObj;
+    URL.revokeObjectURL = origRevokeObj;
   }
 });
 

@@ -1764,6 +1764,7 @@ export default function Game() {
     startWeaponRef.current = id;
     setStartWeapon(id);
     gameRef.current?.selectWeapon(id);
+    soundRef.current?.playShot(id);
   }
 
   function handleSubmitPasscode(e: React.FormEvent) {
@@ -1871,13 +1872,18 @@ export default function Game() {
             <Music size={16} />
           </button>
           <button
-            title={settings.muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
+            title={settings.muted || settings.volume <= 0.02 ? 'Bật âm thanh' : 'Tắt âm thanh'}
             onClick={() => {
               soundRef.current?.unlockAudioFromGesture();
-              updateSettings({ ...settings, muted: !settings.muted });
+              const isSilent = settings.muted || settings.volume <= 0.02;
+              updateSettings({
+                ...settings,
+                muted: !isSilent,
+                volume: isSilent && settings.volume <= 0.02 ? 0.85 : settings.volume,
+              });
             }}
           >
-            {settings.muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
+            {settings.muted || settings.volume <= 0.02 ? <VolumeX size={17} /> : <Volume2 size={17} />}
           </button>
           <button title="Đồ hoạ, Âm thanh & Điều khiển" onClick={() => setSettingsOpen(true)}>
             <Sliders size={17} />
