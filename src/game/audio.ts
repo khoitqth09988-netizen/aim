@@ -1,50 +1,402 @@
 import type { WeaponId } from '../shared/weapons.ts';
 import type { BotKind, PickupKind } from '../shared/bots.ts';
 
-const BGM_CHORD_ROOTS = [146.83, 130.81, 116.54, 130.81]; // D3 - C3 - Bb2 - C3
-const BGM_FIFTHS = [220.0, 196.0, 174.61, 196.0];
-const MAX_ACTIVE_VOICES = 26;
+const SFX_SAMPLE_RATE = 32000;
+const BGM_SAMPLE_RATE = 24000;
 
-function createWarmSaturationCurve(): Float32Array<ArrayBuffer> {
-  const samples = 1024;
-  const buffer = new ArrayBuffer(samples * 4);
-  const curve = new Float32Array(buffer);
-  for (let i = 0; i < samples; i++) {
-    const x = (i * 2) / (samples - 1) - 1;
-    curve[i] = Math.tanh(x * 1.45);
-  }
-  return curve;
+type SfxKey =
+  | WeaponId
+  | 'enemy_std_l'
+  | 'enemy_std_c'
+  | 'enemy_std_r'
+  | 'enemy_sniper_l'
+  | 'enemy_sniper_c'
+  | 'enemy_sniper_r'
+  | 'enemy_heavy_l'
+  | 'enemy_heavy_c'
+  | 'enemy_heavy_r'
+  | 'hit_body'
+  | 'hit_lifesteal'
+  | 'hit_head'
+  | 'kill_std_l'
+  | 'kill_std_c'
+  | 'kill_std_r'
+  | 'kill_heavy_l'
+  | 'kill_heavy_c'
+  | 'kill_heavy_r'
+  | 'streak_2'
+  | 'streak_3'
+  | 'hurt_l'
+  | 'hurt_c'
+  | 'hurt_r'
+  | 'inspect'
+  | 'ui_click'
+  | 'unlock'
+  | 'locked_err'
+  | 'switch'
+  | 'reload_start'
+  | 'reload_done'
+  | 'step_walk'
+  | 'step_sprint'
+  | 'jump'
+  | 'heal'
+  | 'pickup_ammo'
+  | 'wave_clear';
+
+type AudioPool = {
+  url: string;
+  elements: HTMLAudioElement[];
+  cursor: number;
+  baseGain: number;
+};
+
+// Deterministic fast PRNG so offline synthesis is crisp, repeatable, and fast
+let rngSeed = 0x51f3a9d7;
+function fastRand(): number {
+  rngSeed = (rngSeed * 1664525 + 1013904223) >>> 0;
+  return (rngSeed >>> 8) / 8388608 - 1;
 }
 
-function getAudioContextConstructor(): (new (options?: AudioContextOptions) => AudioContext) | null {
-  if (typeof window === 'undefined') return null;
-  const win = window as Window & { webkitAudioContext?: typeof AudioContext };
-  return window.AudioContext ?? win.webkitAudioContext ?? null;
+/**
+ * Encodes stereo Float32 [-1, 1] channels into a standard 16-bit PCM RIFF WAVE ArrayBuffer.
+ */
+export function encodeStereoWav(
+  left: Float32Array,
+  right: Float32Array,
+  sampleRate: number,
+): ArrayBuffer {
+  const numFrames = Math.min(left.length, right.length);
+  const dataBytes = numFrames * 4;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+
+  const writeAscii = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // Linear PCM
+  view.setUint16(22, 2, true); // 2 Channels (Stereo)
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 4, true); // ByteRate
+  view.setUint16(32, 4, true); // BlockAlign
+  view.setUint16(34, 16, true); // 16-bit
+  writeAscii(36, 'data');
+  view.setUint32(40, dataBytes, true);
+
+  let byteOffset = 44;
+  for (let i = 0; i < numFrames; i++) {
+    const l = Math.max(-1, Math.min(1, left[i]));
+    const r = Math.max(-1, Math.min(1, right[i]));
+    view.setInt16(byteOffset, l < 0 ? l * 32768 : l * 32767, true);
+    view.setInt16(byteOffset + 2, r < 0 ? r * 32768 : r * 32767, true);
+    byteOffset += 4;
+  }
+
+  return buffer;
+}
+
+function renderMonoToStereoWav(
+  durationSec: number,
+  sampleRate: number,
+  pan: number,
+  synthFn: (t: number, i: number, total: number) => number,
+): ArrayBuffer {
+  const n = Math.max(64, Math.floor(durationSec * sampleRate));
+  const left = new Float32Array(n);
+  const right = new Float32Array(n);
+
+  // Constant-power stereo panning
+  const angle = ((Math.max(-1, Math.min(1, pan)) + 1) * Math.PI) / 4;
+  const gainL = Math.cos(angle);
+  const gainR = Math.sin(angle);
+
+  // Subtle stereo room ambience delay (11ms offset on opposite channel)
+  const roomDelay = Math.floor(sampleRate * 0.011);
+  const mono = new Float32Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const t = i / sampleRate;
+    const envIn = Math.min(1, i / (sampleRate * 0.002));
+    const envOut = Math.min(1, (n - 1 - i) / (sampleRate * 0.006));
+    mono[i] = Math.tanh(synthFn(t, i, n)) * envIn * envOut;
+  }
+
+  for (let i = 0; i < n; i++) {
+    const dry = mono[i];
+    const room = i >= roomDelay ? mono[i - roomDelay] * 0.16 : 0;
+    left[i] = Math.tanh((dry + room) * gainL * 1.18);
+    right[i] = Math.tanh((dry - room * 0.7) * gainR * 1.18);
+  }
+
+  return encodeStereoWav(left, right, sampleRate);
+}
+
+/**
+ * Synthesizes high-impact mono waveform samples for each of the 7 weapons (used for WAV encoding & unit tests).
+ */
+export function synthesizeWeaponPcm(weapon: WeaponId, sampleRate = SFX_SAMPLE_RATE): Float32Array {
+  const durations: Record<WeaponId, number> = {
+    rifle: 0.21,
+    smg: 0.13,
+    shotgun: 0.42,
+    dmr: 0.32,
+    revolver: 0.29,
+    plasma: 0.25,
+    minigun: 0.12,
+  };
+  const n = Math.floor(durations[weapon] * sampleRate);
+  const out = new Float32Array(n);
+  let lp = 0;
+  let lp2 = 0;
+  let phase1 = 0;
+  let phase2 = 0;
+
+  for (let i = 0; i < n; i++) {
+    const t = i / sampleRate;
+    const white = fastRand();
+    let sample = 0;
+
+    switch (weapon) {
+      case 'rifle': {
+        // AEGIS-IX: Crisp supersonic crack + punchy 5.56/6.8mm chamber thump + mechanical bolt clack
+        const freq = 62 + 185 * Math.exp(-t * 36);
+        phase1 += (2 * Math.PI * freq) / sampleRate;
+        lp = lp * 0.72 + white * 0.28;
+        const crack = white * Math.exp(-t * 58) * 1.1;
+        const body = lp * Math.exp(-t * 19) * 1.45;
+        const punch = Math.sin(phase1) * Math.exp(-t * 24) * 0.95;
+        const bolt =
+          t > 0.042 ? Math.sin(2 * Math.PI * 2150 * (t - 0.042)) * Math.exp(-(t - 0.042) * 85) * 0.35 : 0;
+        sample = (crack + body + punch + bolt) * 1.35;
+        break;
+      }
+      case 'smg': {
+        // SPECTRE-MP9: Tight carbon-suppressed tactical snap ("thwip-thump")
+        const freq = 92 + 220 * Math.exp(-t * 52);
+        phase1 += (2 * Math.PI * freq) / sampleRate;
+        lp = lp * 0.82 + white * 0.18;
+        const baffle = lp * Math.exp(-t * 38) * 1.5;
+        const snap = (white - lp) * Math.exp(-t * 75) * 0.65;
+        const bolt = Math.sin(phase1) * Math.exp(-t * 34) * 0.95;
+        sample = (baffle + snap + bolt) * 1.3;
+        break;
+      }
+      case 'shotgun': {
+        // HYDRA-12: Thunderous 12-gauge double-barrel cannon + crisp pump-action "chk-chk"
+        const freq = 42 + 135 * Math.exp(-t * 22);
+        phase1 += (2 * Math.PI * freq) / sampleRate;
+        lp = lp * 0.84 + white * 0.16;
+        const boom = lp * Math.exp(-t * 11.5) * 2.1;
+        const shred = white * Math.exp(-t * 28) * 0.95;
+        const sub = Math.sin(phase1) * Math.exp(-t * 14) * 1.15;
+        let pump = 0;
+        if (t > 0.21 && t < 0.27) {
+          const pt = t - 0.21;
+          pump = (white * 0.6 + Math.sin(2 * Math.PI * 2400 * pt) * 0.4) * Math.exp(-pt * 55) * 0.55;
+        } else if (t >= 0.29 && t < 0.37) {
+          const pt = t - 0.29;
+          pump = (white * 0.6 + Math.sin(2 * Math.PI * 3100 * pt) * 0.4) * Math.exp(-pt * 50) * 0.62;
+        }
+        sample = (boom + shred + sub + pump) * 1.4;
+        break;
+      }
+      case 'dmr': {
+        // VORTEX-SR: High-velocity electromagnetic rail-sniper whip + deep cannon echo
+        const freq = 52 + 210 * Math.exp(-t * 28);
+        const railFreq = 340 + 2400 * Math.exp(-t * 24);
+        phase1 += (2 * Math.PI * freq) / sampleRate;
+        phase2 += (2 * Math.PI * railFreq) / sampleRate;
+        lp = lp * 0.74 + white * 0.26;
+        const crack = white * Math.exp(-t * 44) * 1.2;
+        const body = lp * Math.exp(-t * 14) * 1.4;
+        const railWhip = Math.sin(phase2) * Math.exp(-t * 20) * 0.58;
+        const sub = Math.sin(phase1) * Math.exp(-t * 16) * 0.95;
+        sample = (crack + body + railWhip + sub) * 1.35;
+        break;
+      }
+      case 'revolver': {
+        // JUDGE-500: Heavy .500 Magnum hand-cannon blast + metallic cylinder ring
+        const freq = 50 + 175 * Math.exp(-t * 26);
+        phase1 += (2 * Math.PI * freq) / sampleRate;
+        lp = lp * 0.78 + white * 0.22;
+        const blast = lp * Math.exp(-t * 14.5) * 1.85;
+        const crack = white * Math.exp(-t * 48) * 1.05;
+        const punch = Math.sin(phase1) * Math.exp(-t * 18) * 1.1;
+        const ring =
+          (Math.sin(2 * Math.PI * 1140 * t) + 0.5 * Math.sin(2 * Math.PI * 1720 * t)) *
+          Math.exp(-t * 26) *
+          0.26;
+        sample = (blast + crack + punch + ring) * 1.4;
+        break;
+      }
+      case 'plasma': {
+        // HELIOS-PLASMA: Magnetic plasma discharge + dual harmonic sweep + ionized crackle
+        const f1 = 165 + 920 * Math.exp(-t * 18);
+        const f2 = 330 + 1840 * Math.exp(-t * 21);
+        phase1 += (2 * Math.PI * f1) / sampleRate;
+        phase2 += (2 * Math.PI * f2) / sampleRate;
+        lp2 = lp2 * 0.6 + white * 0.4;
+        const beam = (Math.sin(phase1) * 0.75 + Math.sin(phase2) * 0.48) * Math.exp(-t * 12);
+        const zap = (white - lp2) * Math.exp(-t * 26) * 0.75;
+        sample = (beam + zap) * 1.25;
+        break;
+      }
+      case 'minigun': {
+        // VULCAN-X6: Ferocious 6-barrel rotary gatling burst + turbine harmonic
+        const freq = 78 + 195 * Math.exp(-t * 48);
+        phase1 += (2 * Math.PI * freq) / sampleRate;
+        lp = lp * 0.75 + white * 0.25;
+        const bark = lp * Math.exp(-t * 32) * 1.55;
+        const crack = white * Math.exp(-t * 68) * 0.85;
+        const thump = Math.sin(phase1) * Math.exp(-t * 34) * 0.95;
+        const motor = Math.sin(2 * Math.PI * 185 * t) * Math.exp(-t * 22) * 0.28;
+        sample = (bark + crack + thump + motor) * 1.32;
+        break;
+      }
+    }
+
+    const fadeIn = Math.min(1, i / (sampleRate * 0.0018));
+    const fadeOut = Math.min(1, (n - 1 - i) / (sampleRate * 0.005));
+    out[i] = Math.tanh(sample) * fadeIn * fadeOut;
+  }
+
+  return out;
+}
+
+/**
+ * Synthesizes an exact 8.0-second seamlessly looping stereo cyber-tactical soundtrack (120 BPM, 4 bars).
+ */
+export function synthesizeBgmLoopWav(combat: boolean, sampleRate = BGM_SAMPLE_RATE): ArrayBuffer {
+  const loopSec = 8.0; // 4 bars at 120 BPM (0.5s beat, 0.125s 16th note) -> exact integer frames!
+  const totalFrames = Math.floor(loopSec * sampleRate);
+  const left = new Float32Array(totalFrames);
+  const right = new Float32Array(totalFrames);
+
+  // D-minor cyber progression across 4 bars (2.0s per bar): Dm -> Bb -> Gm -> A
+  const bassRoots = [73.42, 58.27, 49.0, 55.0];
+  const padTriads: readonly [number, number, number][] = [
+    [146.83, 174.61, 220.0], // Dm
+    [116.54, 146.83, 174.61], // Bb
+    [196.0, 233.08, 293.66], // Gm
+    [164.81, 220.0, 277.18], // A
+  ];
+  const arpScale = [293.66, 349.23, 440.0, 523.25, 440.0, 349.23, 329.63, 261.63];
+
+  let hatLp = 0;
+
+  for (let i = 0; i < totalFrames; i++) {
+    const t = i / sampleRate;
+    const bar = Math.min(3, Math.floor(t / 2.0));
+    const barT = t - bar * 2.0;
+    const beatT = t % 0.5;
+    const beatIndex = Math.floor(t / 0.5);
+    const step16 = Math.floor(t / 0.125);
+    const stepT = t % 0.125;
+
+    const root = bassRoots[bar];
+    const chord = padTriads[bar];
+
+    // Smooth bar envelope so chord transitions never click
+    const barEnv = Math.sin(Math.min(1, barT / 0.08) * (Math.PI / 2)) *
+      Math.sin(Math.min(1, (2.0 - barT) / 0.08) * (Math.PI / 2));
+
+    // Lush Stereo Detuned Cyber Pad
+    let padL = 0;
+    let padR = 0;
+    for (let c = 0; c < 3; c++) {
+      const f = chord[c];
+      padL += Math.sin(2 * Math.PI * (f * 0.998) * t + c) * 0.12;
+      padR += Math.sin(2 * Math.PI * (f * 1.002) * t + c * 1.7) * 0.12;
+    }
+    padL *= barEnv;
+    padR *= barEnv;
+
+    if (!combat) {
+      // Atmospheric Command-Deck Lobby BGM: Deep sub-bass + warm pad + crystalline stereo arp
+      const sub = Math.sin(2 * Math.PI * root * t) * 0.24 * barEnv;
+      const arpNote = arpScale[step16 % arpScale.length] * (bar === 3 && step16 % 4 === 3 ? 1.06 : 1);
+      const arpEnv = Math.exp(-stepT * 14) * Math.min(1, stepT / 0.005);
+      const arp = Math.sin(2 * Math.PI * arpNote * t) * arpEnv * 0.14;
+      const panL = step16 % 2 === 0 ? 1.0 : 0.45;
+      const panR = step16 % 2 === 0 ? 0.45 : 1.0;
+
+      left[i] = Math.tanh((sub + padL + arp * panL) * 1.15);
+      right[i] = Math.tanh((sub + padR + arp * panR) * 1.15);
+    } else {
+      // High-Energy 120 BPM Combat Synthwave Track: Kick + Snare + Driving Bass + Lead Arp
+      // 1. Electronic Punch Kick on every beat (0.5s)
+      const kickPhase = 2 * Math.PI * (46 * beatT + 3.2 * (1 - Math.exp(-beatT * 38)));
+      const kick = Math.sin(kickPhase) * Math.exp(-beatT * 11) * 0.48;
+
+      // 2. Crisp Electronic Snare on beats 2 & 4 + 16th Hi-Hat groove
+      const white = fastRand();
+      hatLp = hatLp * 0.55 + white * 0.45;
+      const hiPass = white - hatLp;
+      let drums = hiPass * Math.exp(-stepT * 42) * (step16 % 2 === 1 ? 0.14 : 0.06);
+      if (beatIndex % 2 === 1) {
+        drums += (white * 0.65 + Math.sin(2 * Math.PI * 185 * beatT) * 0.35) * Math.exp(-beatT * 18) * 0.28;
+      }
+
+      // 3. Driving 8th-note Octave Cyber-Bassline (rich filtered sawtooth harmonics)
+      const eighthT = t % 0.25;
+      const bassFreq = root * (Math.floor(t / 0.25) % 2 === 1 ? 2 : 1);
+      const bassEnv = Math.exp(-eighthT * 7.5) * Math.min(1, eighthT / 0.004);
+      const bass =
+        (Math.sin(2 * Math.PI * bassFreq * t) * 0.65 +
+          Math.sin(4 * Math.PI * bassFreq * t) * 0.28 +
+          Math.sin(6 * Math.PI * bassFreq * t) * 0.12) *
+        bassEnv *
+        0.34;
+
+      // 4. Stereo Tactical Lead Arpeggio
+      const arpFreq = arpScale[(step16 + bar * 2) % arpScale.length];
+      const arpEnv = Math.exp(-stepT * 16) * Math.min(1, stepT / 0.004);
+      const arp =
+        (Math.sin(2 * Math.PI * arpFreq * t) + 0.35 * Math.sin(4 * Math.PI * arpFreq * t)) *
+        arpEnv *
+        0.15;
+      const arpL = step16 % 2 === 0 ? arp : arp * 0.4;
+      const arpR = step16 % 2 === 1 ? arp : arp * 0.4;
+
+      left[i] = Math.tanh((kick + drums + bass + padL * 0.75 + arpL) * 1.18);
+      right[i] = Math.tanh((kick + drums + bass + padR * 0.75 + arpR) * 1.18);
+    }
+  }
+
+  // Smooth 12ms crossfade at loop boundary so wrap-around is 100% seamless
+  const fadeFrames = Math.floor(sampleRate * 0.012);
+  for (let i = 0; i < fadeFrames; i++) {
+    const alpha = i / fadeFrames;
+    left[i] *= alpha;
+    right[i] *= alpha;
+    left[totalFrames - 1 - i] *= alpha;
+    right[totalFrames - 1 - i] *= alpha;
+  }
+
+  return encodeStereoWav(left, right, sampleRate);
 }
 
 export class SoundEngine {
-  private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
-  private sfxGain: GainNode | null = null;
-  private bgmGain: GainNode | null = null;
-  private saturator: WaveShaperNode | null = null;
-  private compressor: DynamicsCompressorNode | null = null;
-  private panBuses: (StereoPannerNode | GainNode)[] = [];
-  private whiteNoiseBuffer: AudioBuffer | null = null;
-  private brownBlastBuffer: AudioBuffer | null = null;
-  private unlockBuffer: AudioBuffer | null = null;
+  private pools = new Map<SfxKey, AudioPool>();
+  private bgmLobbyEl: HTMLAudioElement | null = null;
+  private bgmCombatEl: HTMLAudioElement | null = null;
+  private bgmLobbyUrl = '';
+  private bgmCombatUrl = '';
+  private built = false;
 
-  private unlockedOnce = false;
-  private activeVoices = 0;
-  private volume = 0.82;
+  private volume = 0.85;
   private muted = false;
-  private bgmEnabled = false;
+  private bgmEnabled = true;
   private inCombat = false;
   private lastHitAt = 0;
-  private lastShotAt = 0;
-  private bgmTimer: ReturnType<typeof setInterval> | null = null;
-  private bgmNextTime = 0;
-  private bgmStep = 0;
+  public lastShotAt = 0;
 
   private readonly boundUnlock: () => void;
   private readonly boundVisibility: () => void;
@@ -55,20 +407,348 @@ export class SoundEngine {
     };
     this.boundVisibility = () => {
       if (typeof document !== 'undefined' && document.hidden) {
-        this.bgmNextTime = 0;
-      } else if (this.ctx && this.ctx.state !== 'running' && !this.muted) {
-        void this.ctx.resume().catch(() => {});
+        this.bgmLobbyEl?.pause();
+        this.bgmCombatEl?.pause();
+      } else {
+        this.syncBgmPlayback();
       }
     };
 
     if (typeof window !== 'undefined') {
+      // Listen specifically to trusted user-activation events that browsers accept for audio playback
       const opts: AddEventListenerOptions = { capture: true, passive: true };
-      window.addEventListener('pointerdown', this.boundUnlock, opts);
-      window.addEventListener('pointerup', this.boundUnlock, opts);
       window.addEventListener('click', this.boundUnlock, opts);
+      window.addEventListener('pointerup', this.boundUnlock, opts);
       window.addEventListener('touchend', this.boundUnlock, opts);
       window.addEventListener('keydown', this.boundUnlock, opts);
       document.addEventListener('visibilitychange', this.boundVisibility);
+
+      // Switch iOS 17+ Safari AudioSession from ringer/ambient to media playback if supported
+      const nav = navigator as Navigator & { audioSession?: { type: string } };
+      if (nav.audioSession) {
+        try {
+          nav.audioSession.type = 'playback';
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  private ensureBuilt(): boolean {
+    if (this.built) return true;
+    if (
+      typeof window === 'undefined' ||
+      typeof Audio === 'undefined' ||
+      typeof URL === 'undefined' ||
+      typeof URL.createObjectURL !== 'function'
+    ) {
+      return false;
+    }
+
+    try {
+      this.built = true;
+
+      const registerMono = (
+        key: SfxKey,
+        voices: number,
+        baseGain: number,
+        durationSec: number,
+        pan: number,
+        fn: (t: number) => number,
+      ) => {
+        const wav = renderMonoToStereoWav(durationSec, SFX_SAMPLE_RATE, pan, fn);
+        this.registerWavPool(key, wav, voices, baseGain);
+      };
+
+      const registerSpatialTriplet = (
+        prefix: 'enemy_std' | 'enemy_sniper' | 'enemy_heavy' | 'kill_std' | 'kill_heavy' | 'hurt',
+        voices: number,
+        baseGain: number,
+        durationSec: number,
+        fn: (t: number) => number,
+      ) => {
+        registerMono(`${prefix}_l` as SfxKey, voices, baseGain, durationSec, -0.78, fn);
+        registerMono(`${prefix}_c` as SfxKey, voices, baseGain, durationSec, 0, fn);
+        registerMono(`${prefix}_r` as SfxKey, voices, baseGain, durationSec, 0.78, fn);
+      };
+
+      // 1. Register all 7 distinct studio-synthesized weapon gunshots
+      const weaponVoices: Record<WeaponId, [number, number]> = {
+        rifle: [6, 0.92],
+        smg: [7, 0.85],
+        shotgun: [4, 1.0],
+        dmr: [4, 0.96],
+        revolver: [4, 0.98],
+        plasma: [6, 0.9],
+        minigun: [8, 0.82],
+      };
+      const weapons: WeaponId[] = [
+        'rifle',
+        'smg',
+        'shotgun',
+        'dmr',
+        'revolver',
+        'plasma',
+        'minigun',
+      ];
+      for (const w of weapons) {
+        const mono = synthesizeWeaponPcm(w, SFX_SAMPLE_RATE);
+        const wav = renderMonoToStereoWav(
+          mono.length / SFX_SAMPLE_RATE,
+          SFX_SAMPLE_RATE,
+          0,
+          (_t, idx) => mono[Math.min(mono.length - 1, idx)],
+        );
+        const [vCount, bGain] = weaponVoices[w];
+        this.registerWavPool(w, wav, vCount, bGain);
+      }
+
+      // 2. Spatialized Enemy Gunfire (Left / Center / Right)
+      registerSpatialTriplet('enemy_std', 3, 0.58, 0.1, t => {
+        const f = 140 + 320 * Math.exp(-t * 38);
+        return (Math.sin(2 * Math.PI * f * t) * 0.7 + fastRand() * 0.45) * Math.exp(-t * 28);
+      });
+      registerSpatialTriplet('enemy_sniper', 2, 0.68, 0.15, t => {
+        const f = 190 + 680 * Math.exp(-t * 30);
+        return (Math.sin(2 * Math.PI * f * t) * 0.75 + fastRand() * 0.5) * Math.exp(-t * 20);
+      });
+      registerSpatialTriplet('enemy_heavy', 3, 0.74, 0.17, t => {
+        const f = 58 + 140 * Math.exp(-t * 24);
+        return (Math.sin(2 * Math.PI * f * t) * 0.85 + fastRand() * 0.65) * Math.exp(-t * 17);
+      });
+
+      // 3. Crisp Hitmarkers & 3D Kill Explosions + Streak Stingers
+      registerMono('hit_body', 5, 0.68, 0.065, 0, t => {
+        return (
+          (Math.sin(2 * Math.PI * 820 * t) * 0.6 + fastRand() * 0.45) * Math.exp(-t * 52) * 1.2
+        );
+      });
+      registerMono('hit_lifesteal', 5, 0.7, 0.08, 0, t => {
+        const f = 780 + 420 * (t / 0.08);
+        return Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 36) * 1.1;
+      });
+      registerMono('hit_head', 4, 0.86, 0.13, 0, t => {
+        const ding =
+          Math.sin(2 * Math.PI * 1480 * t) * 0.65 + Math.sin(2 * Math.PI * 2220 * t) * 0.55;
+        return (ding + fastRand() * Math.exp(-t * 80) * 0.5) * Math.exp(-t * 24) * 1.15;
+      });
+
+      registerSpatialTriplet('kill_std', 3, 0.78, 0.22, t => {
+        const f = 52 + 135 * Math.exp(-t * 20);
+        return (Math.sin(2 * Math.PI * f * t) * 0.8 + fastRand() * 0.75) * Math.exp(-t * 14);
+      });
+      registerSpatialTriplet('kill_heavy', 2, 0.9, 0.32, t => {
+        const f = 42 + 110 * Math.exp(-t * 14);
+        return (Math.sin(2 * Math.PI * f * t) * 0.95 + fastRand() * 0.85) * Math.exp(-t * 9.5);
+      });
+
+      registerMono('streak_2', 2, 0.68, 0.22, 0, t => {
+        const f = t < 0.09 ? 587.33 : 880.0;
+        const localT = t < 0.09 ? t : t - 0.09;
+        return Math.sin(2 * Math.PI * f * t) * Math.exp(-localT * 16) * 0.9;
+      });
+      registerMono('streak_3', 2, 0.76, 0.34, 0, t => {
+        const f = t < 0.09 ? 659.25 : t < 0.18 ? 880.0 : 1174.66;
+        const localT = t < 0.09 ? t : t < 0.18 ? t - 0.09 : t - 0.18;
+        return (
+          (Math.sin(2 * Math.PI * f * t) * 0.75 + Math.sin(4 * Math.PI * f * t) * 0.25) *
+          Math.exp(-localT * 14)
+        );
+      });
+
+      registerSpatialTriplet('hurt', 3, 0.8, 0.18, t => {
+        const f = 55 + 115 * Math.exp(-t * 22);
+        return (Math.sin(2 * Math.PI * f * t) * 0.85 + fastRand() * 0.6) * Math.exp(-t * 18);
+      });
+
+      // 4. Weapon Handling, Movement & Tactical UI Sounds
+      registerMono('inspect', 2, 0.62, 0.26, 0, t => {
+        if (t < 0.1) {
+          return (
+            (Math.sin(2 * Math.PI * (420 + t * 1800) * t) * 0.5 + fastRand() * 0.35) *
+            Math.exp(-t * 28)
+          );
+        }
+        const t2 = t - 0.12;
+        if (t2 > 0) {
+          return Math.sin(2 * Math.PI * 1280 * t2) * Math.exp(-t2 * 32) * 0.65;
+        }
+        return 0;
+      });
+
+      registerMono('ui_click', 3, 0.52, 0.045, 0, t => {
+        return Math.sin(2 * Math.PI * (920 + t * 4200) * t) * Math.exp(-t * 70);
+      });
+
+      registerMono('unlock', 2, 0.8, 0.38, 0, t => {
+        const f = t < 0.1 ? 523.25 : t < 0.2 ? 659.25 : 1046.5;
+        const lt = t < 0.1 ? t : t < 0.2 ? t - 0.1 : t - 0.2;
+        return (
+          (Math.sin(2 * Math.PI * f * t) * 0.75 + Math.sin(4 * Math.PI * f * t) * 0.25) *
+          Math.exp(-lt * 12)
+        );
+      });
+
+      registerMono('locked_err', 2, 0.72, 0.26, 0, t => {
+        const f = t < 0.12 ? 195 : 138;
+        return Math.sin(2 * Math.PI * f * t + Math.sin(2 * Math.PI * f * 2 * t) * 0.6) * Math.exp(-(t % 0.12) * 14);
+      });
+
+      registerMono('switch', 3, 0.58, 0.085, 0, t => {
+        return (
+          (Math.sin(2 * Math.PI * (480 + t * 2400) * t) * 0.6 + fastRand() * 0.4) *
+          Math.exp(-t * 42)
+        );
+      });
+
+      registerMono('reload_start', 2, 0.68, 0.18, 0, t => {
+        const magOut = Math.sin(2 * Math.PI * (340 - t * 900) * t) * Math.exp(-t * 24) * 0.7;
+        const clack =
+          t > 0.08 ? (fastRand() * 0.6 + Math.sin(2 * Math.PI * 1650 * t) * 0.4) * Math.exp(-(t - 0.08) * 45) : 0;
+        return magOut + clack;
+      });
+
+      registerMono('reload_done', 2, 0.74, 0.18, 0, t => {
+        const lockIn = Math.sin(2 * Math.PI * 520 * t) * Math.exp(-t * 32) * 0.7;
+        const boltSnap =
+          t > 0.06
+            ? (fastRand() * 0.5 + Math.sin(2 * Math.PI * 1920 * (t - 0.06)) * 0.55) *
+              Math.exp(-(t - 0.06) * 38)
+            : 0;
+        return lockIn + boltSnap;
+      });
+
+      registerMono('step_walk', 3, 0.42, 0.075, 0, t => {
+        return (Math.sin(2 * Math.PI * (115 - t * 650) * t) * 0.7 + fastRand() * 0.4) * Math.exp(-t * 44);
+      });
+      registerMono('step_sprint', 3, 0.52, 0.08, 0, t => {
+        return (Math.sin(2 * Math.PI * (140 - t * 800) * t) * 0.75 + fastRand() * 0.5) * Math.exp(-t * 40);
+      });
+      registerMono('jump', 2, 0.55, 0.11, 0, t => {
+        return Math.sin(2 * Math.PI * (140 + t * 1100) * t) * Math.exp(-t * 26);
+      });
+      registerMono('heal', 2, 0.72, 0.28, 0, t => {
+        const f = t < 0.12 ? 523.25 : 783.99;
+        const lt = t < 0.12 ? t : t - 0.12;
+        return Math.sin(2 * Math.PI * f * t) * Math.exp(-lt * 14);
+      });
+      registerMono('pickup_ammo', 2, 0.72, 0.22, 0, t => {
+        const f = t < 0.09 ? 440 : 659.25;
+        const lt = t < 0.09 ? t : t - 0.09;
+        return (Math.sin(2 * Math.PI * f * t) * 0.7 + fastRand() * 0.25) * Math.exp(-lt * 18);
+      });
+      registerMono('wave_clear', 1, 0.82, 0.55, 0, t => {
+        const f = t < 0.12 ? 523.25 : t < 0.24 ? 659.25 : t < 0.36 ? 783.99 : 1046.5;
+        const lt = t % 0.12;
+        return (
+          (Math.sin(2 * Math.PI * f * t) * 0.75 + Math.sin(4 * Math.PI * f * t) * 0.25) *
+          Math.exp(-lt * 8.5)
+        );
+      });
+
+      // 5. Build Dual Seamless Looping Cyber-Synth Background Music Tracks (Lobby & Combat)
+      const lobbyWav = synthesizeBgmLoopWav(false, BGM_SAMPLE_RATE);
+      const combatWav = synthesizeBgmLoopWav(true, BGM_SAMPLE_RATE);
+      this.bgmLobbyUrl = URL.createObjectURL(new Blob([lobbyWav], { type: 'audio/wav' }));
+      this.bgmCombatUrl = URL.createObjectURL(new Blob([combatWav], { type: 'audio/wav' }));
+
+      this.bgmLobbyEl = new Audio(this.bgmLobbyUrl);
+      this.bgmLobbyEl.loop = true;
+      this.bgmLobbyEl.preload = 'auto';
+
+      this.bgmCombatEl = new Audio(this.bgmCombatUrl);
+      this.bgmCombatEl.loop = true;
+      this.bgmCombatEl.preload = 'auto';
+
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private registerWavPool(
+    key: SfxKey,
+    wavBuffer: ArrayBuffer,
+    voices: number,
+    baseGain: number,
+  ): void {
+    const url = URL.createObjectURL(new Blob([wavBuffer], { type: 'audio/wav' }));
+    const elements: HTMLAudioElement[] = [];
+    for (let i = 0; i < voices; i++) {
+      const el = new Audio(url);
+      el.preload = 'auto';
+      elements.push(el);
+    }
+    this.pools.set(key, { url, elements, cursor: 0, baseGain });
+  }
+
+  private triggerClip(key: SfxKey, gainScale = 1.0, rateJitter = 0): void {
+    if (this.muted || this.volume <= 0.005) return;
+    if (!this.ensureBuilt()) return;
+    const pool = this.pools.get(key);
+    if (!pool || pool.elements.length === 0) return;
+
+    const el = pool.elements[pool.cursor];
+    pool.cursor = (pool.cursor + 1) % pool.elements.length;
+
+    try {
+      el.pause();
+      el.currentTime = 0;
+      el.volume = Math.max(0, Math.min(1, this.volume * pool.baseGain * gainScale));
+      if (rateJitter > 0) {
+        el.playbackRate = 1 + (Math.random() * 2 - 1) * rateJitter;
+      }
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private triggerSpatial(
+    prefix: 'enemy_std' | 'enemy_sniper' | 'enemy_heavy' | 'kill_std' | 'kill_heavy' | 'hurt',
+    pan: number,
+    gainScale = 1.0,
+  ): void {
+    const suffix = pan < -0.25 ? 'l' : pan > 0.25 ? 'r' : 'c';
+    this.triggerClip(`${prefix}_${suffix}` as SfxKey, gainScale, 0.04);
+  }
+
+  private syncBgmPlayback(): void {
+    if (!this.built) return;
+    const lobby = this.bgmLobbyEl;
+    const combat = this.bgmCombatEl;
+    if (!lobby || !combat) return;
+
+    const shouldPlay =
+      !this.muted &&
+      this.bgmEnabled &&
+      this.volume > 0.005 &&
+      (typeof document === 'undefined' || !document.hidden);
+
+    if (!shouldPlay) {
+      lobby.pause();
+      combat.pause();
+      return;
+    }
+
+    lobby.volume = Math.max(0, Math.min(1, this.volume * 0.36));
+    combat.volume = Math.max(0, Math.min(1, this.volume * 0.42));
+
+    const active = this.inCombat ? combat : lobby;
+    const inactive = this.inCombat ? lobby : combat;
+
+    if (!inactive.paused) {
+      inactive.pause();
+    }
+    if (active.paused) {
+      const p = active.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
     }
   }
 
@@ -76,560 +756,154 @@ export class SoundEngine {
     this.volume = Math.max(0, Math.min(1, volume));
     this.muted = muted;
     this.bgmEnabled = bgmEnabled;
-    if (this.masterGain && this.ctx) {
-      const target = this.muted ? 0.0001 : Math.max(0.0001, this.volume * 1.15);
-      this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
-      this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.02);
+    if (!this.muted && this.bgmEnabled) {
+      this.ensureBuilt();
     }
-    this.syncBgmLoop();
+    this.syncBgmPlayback();
   }
 
   setCombatState(inCombat: boolean): void {
     this.inCombat = inCombat;
-    this.syncBgmLoop();
+    this.syncBgmPlayback();
   }
 
   unlockAudioFromGesture(): void {
-    const ctx = this.initGraphIfNeeded();
-    if (!ctx) return;
-
-    if (ctx.state !== 'running') {
-      void ctx
-        .resume()
-        .then(() => {
-          this.syncBgmLoop();
-        })
-        .catch(() => {});
-    }
-
-    // Play a 1-frame silent buffer once inside a real user gesture to unlock Safari/iOS/Mobile WebAudio
-    if (!this.unlockedOnce && this.unlockBuffer) {
-      this.unlockedOnce = true;
-      try {
-        const src = ctx.createBufferSource();
-        src.buffer = this.unlockBuffer;
-        src.connect(ctx.destination);
-        src.start(0);
-        src.onended = () => {
-          try {
-            src.disconnect();
-          } catch {
-            /* ignore */
-          }
-        };
-      } catch {
-        /* ignore */
-      }
-    }
-
-    this.syncBgmLoop();
-  }
-
-  private initGraphIfNeeded(): AudioContext | null {
-    if (this.ctx) return this.ctx;
-    const AudioCtx = getAudioContextConstructor();
-    if (!AudioCtx) return null;
-
-    try {
-      let ctx: AudioContext;
-      try {
-        ctx = new AudioCtx({ latencyHint: 'interactive' });
-      } catch {
-        ctx = new AudioCtx();
-      }
-      this.ctx = ctx;
-
-      this.compressor = ctx.createDynamicsCompressor();
-      this.compressor.threshold.value = -8;
-      this.compressor.knee.value = 12;
-      this.compressor.ratio.value = 8;
-      this.compressor.attack.value = 0.002;
-      this.compressor.release.value = 0.12;
-
-      this.masterGain = ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0.0001 : Math.max(0.0001, this.volume * 1.15);
-
-      this.saturator = ctx.createWaveShaper();
-      this.saturator.curve = createWarmSaturationCurve();
-      this.saturator.oversample = '2x';
-
-      this.sfxGain = ctx.createGain();
-      this.sfxGain.gain.value = 1.0;
-
-      this.bgmGain = ctx.createGain();
-      this.bgmGain.gain.value = 0.24;
-
-      this.sfxGain.connect(this.saturator);
-      this.saturator.connect(this.masterGain);
-      this.bgmGain.connect(this.masterGain);
-      this.masterGain.connect(this.compressor);
-      this.compressor.connect(ctx.destination);
-
-      // 5 Permanent Pre-allocated Spatial Pan Sub-Buses (-0.8, -0.4, 0, +0.4, +0.8) -> Zero per-shot node leak!
-      const panPositions = [-0.82, -0.42, 0, 0.42, 0.82];
-      this.panBuses = panPositions.map(panVal => {
-        if (Math.abs(panVal) > 0.01 && typeof ctx.createStereoPanner === 'function') {
-          const p = ctx.createStereoPanner();
-          p.pan.value = panVal;
-          p.connect(this.sfxGain!);
-          return p;
-        }
-        return this.sfxGain!;
-      });
-
-      // 1-sample silent unlock buffer
-      this.unlockBuffer = ctx.createBuffer(1, 1, ctx.sampleRate);
-
-      // 1.2s Uniform White Noise Buffer (sampled at random offsets -> zero comb-filtering!)
-      const whiteLen = Math.floor(ctx.sampleRate * 1.2);
-      const whiteBuf = ctx.createBuffer(1, whiteLen, ctx.sampleRate);
-      const whiteData = whiteBuf.getChannelData(0);
-      for (let i = 0; i < whiteLen; i++) {
-        whiteData[i] = Math.random() * 2 - 1;
-      }
-      this.whiteNoiseBuffer = whiteBuf;
-
-      // 1.2s Warm Low-Mid Blast Noise Buffer (gives gunshots & explosions real chest punch on all speakers!)
-      const blastBuf = ctx.createBuffer(1, whiteLen, ctx.sampleRate);
-      const blastData = blastBuf.getChannelData(0);
-      let acc = 0;
-      let peak = 0.001;
-      for (let i = 0; i < whiteLen; i++) {
-        const w = Math.random() * 2 - 1;
-        acc = (acc + 0.22 * w) * 0.84;
-        blastData[i] = acc;
-        const abs = Math.abs(acc);
-        if (abs > peak) peak = abs;
-      }
-      const norm = 0.94 / peak;
-      for (let i = 0; i < whiteLen; i++) {
-        blastData[i] *= norm;
-      }
-      this.brownBlastBuffer = blastBuf;
-
-      return ctx;
-    } catch {
-      return null;
-    }
-  }
-
-  private getPlayableContext(): AudioContext | null {
-    if (this.muted || this.volume <= 0.002) return null;
-    const ctx = this.initGraphIfNeeded();
-    if (!ctx) return null;
-
-    if (ctx.state !== 'running') {
-      void ctx.resume().catch(() => {});
-      // Do not queue voices onto a frozen clock before first user gesture unlock
-      if (!this.unlockedOnce && ctx.currentTime === 0) return null;
-      if (this.activeVoices >= 4) return null;
-    }
-
-    if (this.activeVoices >= MAX_ACTIVE_VOICES) return null;
-    return ctx;
-  }
-
-  private getSpatialBus(pan: number): AudioNode {
-    if (this.panBuses.length === 5) {
-      const clamped = Math.max(-1, Math.min(1, pan));
-      const idx = Math.max(0, Math.min(4, Math.round((clamped + 1) * 2)));
-      return this.panBuses[idx];
-    }
-    return this.sfxGain ?? this.ctx!.destination;
-  }
-
-  private syncBgmLoop(): void {
-    const shouldPlay =
-      !this.muted && this.volume > 0.005 && this.bgmEnabled && Boolean(this.ctx);
-    if (!shouldPlay) {
-      if (this.bgmTimer) {
-        clearInterval(this.bgmTimer);
-        this.bgmTimer = null;
-      }
-      this.bgmNextTime = 0;
-      return;
-    }
-    if (!this.bgmTimer) {
-      this.bgmNextTime = 0;
-      this.bgmTimer = setInterval(() => this.scheduleBgmLookahead(), 180);
-    }
-  }
-
-  private scheduleBgmLookahead(): void {
-    if (
-      !this.ctx ||
-      !this.bgmGain ||
-      this.ctx.state !== 'running' ||
-      this.muted ||
-      !this.bgmEnabled ||
-      (typeof document !== 'undefined' && document.hidden)
-    ) {
-      return;
-    }
-
-    const now = this.ctx.currentTime;
-    const stepDur = this.inCombat ? 0.48 : 0.96;
-    if (this.bgmNextTime < now || this.bgmNextTime > now + 2.0) {
-      this.bgmNextTime = now + 0.05;
-    }
-
-    while (this.bgmNextTime < now + 0.36) {
-      const step = this.bgmStep++;
-      const chordIdx = (step >> 2) % BGM_CHORD_ROOTS.length;
-      const root = BGM_CHORD_ROOTS[chordIdx];
-      const fifth = BGM_FIFTHS[chordIdx];
-
-      if (this.inCombat) {
-        // Warm filtered cyber-bass pulse (smooth 35ms attack -> zero clicking!)
-        const octaveMult = step % 2 === 0 ? 0.5 : 1.0;
-        this.schedulePadNote(root * octaveMult, this.bgmNextTime, 0.42, 'triangle', 340, 0.18, 0.035);
-        if (step % 4 === 0) {
-          this.schedulePadNote(fifth, this.bgmNextTime, 1.5, 'sine', 620, 0.11, 0.18);
-        }
-      } else if (step % 2 === 0) {
-        // Calm lush ambient pad in lobby
-        this.schedulePadNote(root, this.bgmNextTime, 1.8, 'sine', 480, 0.12, 0.28);
-        this.schedulePadNote(fifth, this.bgmNextTime, 1.8, 'triangle', 520, 0.07, 0.32);
-      }
-
-      this.bgmNextTime += stepDur;
-    }
-  }
-
-  private schedulePadNote(
-    freq: number,
-    startTime: number,
-    duration: number,
-    type: OscillatorType,
-    cutoff: number,
-    peakGain: number,
-    attackSec: number,
-  ): void {
-    const ctx = this.ctx;
-    if (!ctx || !this.bgmGain) return;
-    try {
-      const osc = ctx.createOscillator();
-      const filter = ctx.createBiquadFilter();
-      const gain = ctx.createGain();
-
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, startTime);
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(cutoff, startTime);
-
-      gain.gain.setValueAtTime(0.0001, startTime);
-      gain.gain.linearRampToValueAtTime(peakGain, startTime + attackSec);
-      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
-
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.bgmGain);
-
-      osc.onended = () => {
-        try {
-          osc.disconnect();
-          filter.disconnect();
-          gain.disconnect();
-        } catch {
-          /* ignore */
-        }
-      };
-
-      osc.start(startTime);
-      osc.stop(startTime + duration + 0.02);
-    } catch {
-      /* ignore */
-    }
-  }
-
-  private playTone(
-    freqStart: number,
-    freqEnd: number,
-    duration: number,
-    type: OscillatorType,
-    peakGain: number,
-    delay = 0,
-    pan = 0,
-  ): void {
-    const ctx = this.getPlayableContext();
-    if (!ctx) return;
-    try {
-      const t0 = ctx.currentTime + 0.003 + delay;
-      const attack = Math.min(0.004, duration * 0.2);
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = type;
-      osc.frequency.setValueAtTime(Math.max(30, freqStart), t0);
-      osc.frequency.exponentialRampToValueAtTime(Math.max(30, freqEnd), t0 + duration);
-
-      gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.linearRampToValueAtTime(Math.max(0.001, peakGain), t0 + attack);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
-
-      osc.connect(gain);
-      gain.connect(this.getSpatialBus(pan));
-
-      this.activeVoices++;
-      osc.onended = () => {
-        this.activeVoices = Math.max(0, this.activeVoices - 1);
-        try {
-          osc.disconnect();
-          gain.disconnect();
-        } catch {
-          /* ignore */
-        }
-      };
-
-      osc.start(t0);
-      osc.stop(t0 + duration + 0.015);
-    } catch {
-      /* ignore */
-    }
-  }
-
-  private playNoise(
-    useBlastBuffer: boolean,
-    filterFreq: number,
-    filterType: BiquadFilterType,
-    duration: number,
-    peakGain: number,
-    q = 0.9,
-    delay = 0,
-    pan = 0,
-  ): void {
-    const ctx = this.getPlayableContext();
-    const buf = useBlastBuffer ? this.brownBlastBuffer : this.whiteNoiseBuffer;
-    if (!ctx || !buf) return;
-    try {
-      const t0 = ctx.currentTime + 0.003 + delay;
-      const attack = Math.min(0.0025, duration * 0.15);
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-
-      const filter = ctx.createBiquadFilter();
-      filter.type = filterType;
-      filter.frequency.setValueAtTime(filterFreq, t0);
-      filter.Q.setValueAtTime(q, t0);
-
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.linearRampToValueAtTime(Math.max(0.001, peakGain), t0 + attack);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
-
-      src.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.getSpatialBus(pan));
-
-      this.activeVoices++;
-      src.onended = () => {
-        this.activeVoices = Math.max(0, this.activeVoices - 1);
-        try {
-          src.disconnect();
-          filter.disconnect();
-          gain.disconnect();
-        } catch {
-          /* ignore */
-        }
-      };
-
-      // Random buffer offset prevents robotic comb-filtering on rapid-fire weapons!
-      const maxOffset = Math.max(0, buf.duration - duration - 0.05);
-      const offset = maxOffset > 0 ? Math.random() * maxOffset : 0;
-      src.start(t0, offset, duration + 0.02);
-    } catch {
-      /* ignore */
-    }
+    if (!this.ensureBuilt()) return;
+    this.syncBgmPlayback();
   }
 
   playShot(weapon: WeaponId): void {
     const now = performance.now();
-    if (now - this.lastShotAt < 28) return;
+    if (now - this.lastShotAt < 25) return;
     this.lastShotAt = now;
-
-    // Tiny +/- 4% natural pitch variance keeps automatic gunfire sounding organic & crisp
-    const detune = 0.97 + Math.random() * 0.06;
-
-    switch (weapon) {
-      case 'rifle':
-        this.playNoise(true, 1850 * detune, 'lowpass', 0.095, 0.42, 0.8);
-        this.playNoise(false, 2500 * detune, 'bandpass', 0.055, 0.25, 1.1);
-        this.playTone(215 * detune, 68, 0.088, 'triangle', 0.32);
-        break;
-      case 'smg':
-        this.playNoise(false, 1950 * detune, 'bandpass', 0.046, 0.26, 1.2);
-        this.playNoise(true, 1200 * detune, 'lowpass', 0.055, 0.28, 0.7);
-        this.playTone(265 * detune, 96, 0.05, 'triangle', 0.26);
-        break;
-      case 'shotgun':
-        this.playNoise(true, 1300 * detune, 'lowpass', 0.19, 0.62, 0.75);
-        this.playNoise(false, 2100, 'bandpass', 0.09, 0.34, 0.9);
-        this.playTone(170 * detune, 50, 0.16, 'sawtooth', 0.36);
-        // Mechanical pump-action rack ("chk-chk")
-        this.playNoise(false, 2800, 'bandpass', 0.04, 0.14, 1.8, 0.2);
-        this.playNoise(false, 3300, 'bandpass', 0.045, 0.16, 1.8, 0.28);
-        break;
-      case 'dmr':
-        this.playNoise(true, 2400 * detune, 'lowpass', 0.13, 0.48, 0.85);
-        this.playNoise(false, 3200, 'bandpass', 0.075, 0.3, 1.2);
-        this.playTone(240 * detune, 58, 0.14, 'sawtooth', 0.32);
-        this.playTone(1480 * detune, 390, 0.11, 'sine', 0.18);
-        break;
-      case 'revolver':
-        this.playNoise(true, 1600 * detune, 'lowpass', 0.17, 0.56, 0.85);
-        this.playNoise(false, 2600, 'bandpass', 0.07, 0.3, 1.1);
-        this.playTone(195 * detune, 56, 0.15, 'sawtooth', 0.36);
-        this.playTone(980, 620, 0.055, 'triangle', 0.14, 0.012);
-        break;
-      case 'plasma':
-        this.playTone(860 * detune, 185, 0.13, 'sawtooth', 0.28);
-        this.playTone(1540 * detune, 420, 0.11, 'sine', 0.22);
-        this.playNoise(false, 2900, 'bandpass', 0.068, 0.22, 1.6);
-        break;
-      case 'minigun':
-        this.playNoise(true, 2100 * detune, 'lowpass', 0.048, 0.34, 0.8);
-        this.playTone(225 * detune, 82, 0.046, 'triangle', 0.26);
-        break;
-    }
+    this.triggerClip(weapon, 1.0, 0.04);
   }
 
   playEnemyShot(kind: BotKind, pan = 0): void {
     if (kind === 'phantom') {
-      this.playTone(680, 195, 0.1, 'sawtooth', 0.16, 0, pan);
-      this.playNoise(false, 2500, 'bandpass', 0.06, 0.14, 1.3, 0, pan);
+      this.triggerSpatial('enemy_sniper', pan);
     } else if (kind === 'heavy') {
-      this.playNoise(true, 950, 'lowpass', 0.12, 0.26, 0.8, 0, pan);
-      this.playTone(155, 58, 0.13, 'sawtooth', 0.2, 0, pan);
+      this.triggerSpatial('enemy_heavy', pan);
     } else {
-      this.playNoise(false, 1900, 'bandpass', 0.05, 0.14, 1.2, 0, pan);
-      this.playTone(390, 135, 0.07, 'triangle', 0.15, 0, pan);
+      this.triggerSpatial('enemy_std', pan);
     }
   }
 
   playHit(headshot: boolean, lifesteal = false): void {
     const now = performance.now();
-    if (now - this.lastHitAt < 34) return;
+    if (now - this.lastHitAt < 32) return;
     this.lastHitAt = now;
     if (headshot) {
-      this.playTone(1320, 1680, 0.075, 'sine', 0.26);
-      this.playTone(1980, 2420, 0.095, 'triangle', 0.2, 0.016);
+      this.triggerClip('hit_head');
     } else {
-      this.playTone(lifesteal ? 840 : 740, lifesteal ? 1060 : 460, 0.052, 'sine', 0.2);
+      this.triggerClip(lifesteal ? 'hit_lifesteal' : 'hit_body');
     }
   }
 
   playKill(headshot: boolean, streak: number, isHeavy: boolean, pan = 0): void {
-    this.playNoise(true, isHeavy ? 850 : 1350, 'lowpass', isHeavy ? 0.22 : 0.14, 0.34, 0.8, 0, pan);
-    this.playTone(isHeavy ? 130 : 175, 52, isHeavy ? 0.2 : 0.12, 'triangle', 0.24, 0, pan);
-
+    this.triggerSpatial(isHeavy ? 'kill_heavy' : 'kill_std', pan);
     if (headshot) {
-      this.playTone(1568, 2093, 0.11, 'sine', 0.2, 0.02);
+      this.triggerClip('hit_head', 0.85);
     }
-    if (streak >= 2) {
-      const pitchBoost = Math.min(6, streak - 2) * 65;
-      this.playTone(587.33 + pitchBoost, 880 + pitchBoost, 0.12, 'triangle', 0.18, 0.045);
-      if (streak >= 3) {
-        this.playTone(880 + pitchBoost, 1174.66 + pitchBoost, 0.16, 'sine', 0.18, 0.12);
-      }
+    if (streak === 2) {
+      this.triggerClip('streak_2');
+    } else if (streak >= 3) {
+      this.triggerClip('streak_3');
     }
   }
 
   playInspect(): void {
-    this.playTone(380, 560, 0.06, 'triangle', 0.14, 0);
-    this.playNoise(false, 2800, 'bandpass', 0.04, 0.12, 1.6, 0.05);
-    this.playTone(640, 490, 0.055, 'sine', 0.12, 0.14);
+    this.triggerClip('inspect');
   }
 
   playUiClick(): void {
-    this.playTone(820, 1140, 0.032, 'sine', 0.12);
+    this.triggerClip('ui_click');
   }
 
   playUnlock(): void {
-    this.playTone(523.25, 659.25, 0.09, 'triangle', 0.22, 0);
-    this.playTone(659.25, 783.99, 0.09, 'triangle', 0.22, 0.08);
-    this.playTone(1046.5, 1318.5, 0.18, 'sine', 0.24, 0.16);
+    this.triggerClip('unlock');
   }
 
   playLockedError(): void {
-    this.playTone(220, 145, 0.12, 'sawtooth', 0.2, 0);
-    this.playTone(165, 115, 0.14, 'sawtooth', 0.2, 0.09);
+    this.triggerClip('locked_err');
   }
 
   playWeaponSwitch(): void {
-    this.playTone(440, 620, 0.048, 'triangle', 0.15);
-    this.playNoise(false, 2400, 'bandpass', 0.032, 0.11, 1.5, 0.018);
+    this.triggerClip('switch');
   }
 
   playReloadStart(): void {
-    this.playTone(310, 185, 0.09, 'triangle', 0.18);
-    this.playNoise(false, 1650, 'bandpass', 0.055, 0.15, 1.4, 0.075);
+    this.triggerClip('reload_start');
   }
 
   playReloadDone(): void {
-    this.playTone(420, 620, 0.07, 'triangle', 0.18);
-    this.playTone(680, 880, 0.065, 'sine', 0.15, 0.05);
+    this.triggerClip('reload_done');
   }
 
   playFootstep(sprint: boolean): void {
-    this.playNoise(true, sprint ? 540 : 420, 'lowpass', 0.048, sprint ? 0.14 : 0.09, 0.7);
-    this.playTone(sprint ? 135 : 112, 58, 0.045, 'sine', sprint ? 0.1 : 0.07);
+    this.triggerClip(sprint ? 'step_sprint' : 'step_walk', 1.0, 0.06);
   }
 
   playJump(): void {
-    this.playTone(135, 260, 0.09, 'sine', 0.16);
+    this.triggerClip('jump');
   }
 
   playHeal(): void {
-    this.playTone(480, 660, 0.12, 'sine', 0.2);
-    this.playTone(660, 920, 0.14, 'sine', 0.18, 0.08);
+    this.triggerClip('heal');
   }
 
   playPickup(kind: PickupKind): void {
     if (kind === 'medkit') {
-      this.playHeal();
+      this.triggerClip('heal');
     } else {
-      this.playTone(460, 620, 0.08, 'triangle', 0.18);
-      this.playTone(640, 880, 0.09, 'triangle', 0.16, 0.06);
+      this.triggerClip('pickup_ammo');
     }
   }
 
   playHurt(pan = 0): void {
-    this.playNoise(true, 680, 'lowpass', 0.12, 0.28, 0.85, 0, pan);
-    this.playTone(145, 58, 0.14, 'sawtooth', 0.22, 0, pan);
+    this.triggerSpatial('hurt', pan);
   }
 
   playWaveClear(): void {
-    this.playTone(523.25, 530, 0.12, 'triangle', 0.2, 0);
-    this.playTone(659.25, 665, 0.12, 'triangle', 0.2, 0.11);
-    this.playTone(783.99, 795, 0.14, 'triangle', 0.2, 0.22);
-    this.playTone(1046.5, 1060, 0.24, 'sine', 0.22, 0.33);
+    this.triggerClip('wave_clear');
   }
 
   dispose(): void {
     if (typeof window !== 'undefined') {
-      window.removeEventListener('pointerdown', this.boundUnlock, true);
-      window.removeEventListener('pointerup', this.boundUnlock, true);
       window.removeEventListener('click', this.boundUnlock, true);
+      window.removeEventListener('pointerup', this.boundUnlock, true);
       window.removeEventListener('touchend', this.boundUnlock, true);
       window.removeEventListener('keydown', this.boundUnlock, true);
       document.removeEventListener('visibilitychange', this.boundVisibility);
     }
-    if (this.bgmTimer) {
-      clearInterval(this.bgmTimer);
-      this.bgmTimer = null;
+    if (this.bgmLobbyEl) {
+      this.bgmLobbyEl.pause();
+      this.bgmLobbyEl.src = '';
+      this.bgmLobbyEl = null;
     }
-    if (this.ctx) {
-      void this.ctx.close().catch(() => {});
-      this.ctx = null;
-      this.masterGain = null;
-      this.sfxGain = null;
-      this.bgmGain = null;
-      this.saturator = null;
-      this.compressor = null;
-      this.panBuses = [];
-      this.whiteNoiseBuffer = null;
-      this.brownBlastBuffer = null;
-      this.unlockBuffer = null;
+    if (this.bgmCombatEl) {
+      this.bgmCombatEl.pause();
+      this.bgmCombatEl.src = '';
+      this.bgmCombatEl = null;
     }
+    if (this.bgmLobbyUrl && typeof URL !== 'undefined') {
+      URL.revokeObjectURL(this.bgmLobbyUrl);
+      this.bgmLobbyUrl = '';
+    }
+    if (this.bgmCombatUrl && typeof URL !== 'undefined') {
+      URL.revokeObjectURL(this.bgmCombatUrl);
+      this.bgmCombatUrl = '';
+    }
+    for (const pool of this.pools.values()) {
+      for (const el of pool.elements) {
+        el.pause();
+        el.src = '';
+      }
+      if (typeof URL !== 'undefined') {
+        URL.revokeObjectURL(pool.url);
+      }
+    }
+    this.pools.clear();
+    this.built = false;
   }
 }
