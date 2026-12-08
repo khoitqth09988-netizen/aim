@@ -1,6 +1,7 @@
 'use client';
 
-import { Flame, Gauge, Shield, Target } from 'lucide-react';
+import { memo } from 'react';
+import { Flame, Gauge, HeartPulse, Lock, Shield, Target } from 'lucide-react';
 import { WEAPONS, WEAPON_ORDER, type WeaponId } from '@/shared/weapons';
 import type { GameMode } from '@/shared/bots';
 import type { GameSettings } from '@/lib/settings';
@@ -45,18 +46,25 @@ export type HudStats = {
   ads: boolean;
   fps: number;
   targetEnemy: TargetEnemyReadout | null;
+  lifestealTotal: number;
 };
+
+const MEDKIT_INDICES = [0, 1, 2, 3, 4] as const;
+const HP_SEGMENT_INDICES = Array.from({ length: 20 }, (_, idx) => idx);
+const MAX_PIP_INDICES = Array.from({ length: 15 }, (_, idx) => idx);
 
 export function formatTime(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
-export default function Hud({
+function Hud({
   stats,
   settings,
   mapCode,
+  minigunUnlocked,
   hitState,
+  lifestealActive,
   hurtAngleDeg,
   banner,
   killFeed,
@@ -66,7 +74,9 @@ export default function Hud({
   stats: HudStats;
   settings: GameSettings;
   mapCode: string;
+  minigunUnlocked: boolean;
   hitState: 'none' | 'body' | 'head';
+  lifestealActive: boolean;
   hurtAngleDeg: number | null;
   banner: string;
   killFeed: readonly KillFeedEntry[];
@@ -75,10 +85,13 @@ export default function Hud({
 }) {
   const accuracy = stats.shots ? Math.round((stats.hits / stats.shots) * 100) : 0;
   const activeSpec = WEAPONS[stats.weapon];
+  const isInfinite = activeSpec.infiniteAmmo;
   const timerValue = stats.mode === 'timeattack' ? stats.timeLeft : stats.time;
   const urgentTime = stats.mode === 'timeattack' && stats.timeLeft <= 15;
-  const pipCount = Math.min(15, activeSpec.magazine);
-  const filledPips = Math.round((stats.ammo / activeSpec.magazine) * pipCount);
+  const pipCount = isInfinite ? 15 : Math.min(15, activeSpec.magazine);
+  const filledPips = isInfinite
+    ? pipCount
+    : Math.round((stats.ammo / activeSpec.magazine) * pipCount);
 
   return (
     <>
@@ -157,7 +170,7 @@ export default function Hud({
         </div>
       )}
 
-      {/* Crystal-Clear DMR Precision Optical Scope Overlay (100% unobstructed center!) */}
+      {/* Crystal-Clear DMR Precision Optical Scope Overlay */}
       {stats.ads && stats.weapon === 'dmr' && (
         <div className="scope-overlay" aria-hidden="true">
           <div className="scope-ring">
@@ -167,13 +180,15 @@ export default function Hud({
             <span className="scope-line bottom" />
             <div className="scope-telemetry left">OPTIC 2.2× · VORTEX-SR</div>
             <div className="scope-telemetry right">
-              {stats.targetEnemy ? `MỤC TIÊU ${stats.targetEnemy.distanceMeters}M` : 'QUANG HỌC RÕ NÉT'}
+              {stats.targetEnemy
+                ? `MỤC TIÊU ${stats.targetEnemy.distanceMeters}M`
+                : 'QUANG HỌC RÕ NÉT'}
             </div>
           </div>
         </div>
       )}
 
-      {/* Open Holo-Reflex Sight Brackets for Rifle & Shotgun ADS */}
+      {/* Open Holo-Reflex Sight Brackets for Rifle, Shotgun & Vulcan-X6 ADS */}
       {stats.ads && stats.weapon !== 'dmr' && (
         <div className="reflex-ads-brackets" aria-hidden="true">
           <i className="rb-left" />
@@ -181,7 +196,7 @@ export default function Hud({
         </div>
       )}
 
-      {/* Live Enemy Target Lock Readout when aiming on a bot */}
+      {/* Live Enemy Target Lock Readout */}
       {stats.targetEnemy && (
         <div
           className="target-lock-pill"
@@ -242,15 +257,21 @@ export default function Hud({
 
       {/* Bottom Visor Combat Panels */}
       <div className="playing-hud">
-        {/* Left: Biometrics & Armor Health */}
-        <div className="hud-panel bio-panel">
+        {/* Left: Biometrics & Armor Health (+ Lifesteal Readout!) */}
+        <div className={`hud-panel bio-panel ${lifestealActive ? 'siphoning' : ''}`}>
           <div className="hud-label-row">
             <span>
               <Shield size={14} /> GIÁP SINH HỌC
             </span>
-            <em className="stance-tag">
-              {stats.airborne ? 'TRÊN KHÔNG' : stats.crouching ? 'NGỒI NẤP' : 'CƠ ĐỘNG'}
-            </em>
+            {lifestealActive ? (
+              <em className="stance-tag lifesteal">
+                <HeartPulse size={11} /> +HP HÚT MÁU
+              </em>
+            ) : (
+              <em className="stance-tag">
+                {stats.airborne ? 'TRÊN KHÔNG' : stats.crouching ? 'NGỒI NẤP' : 'CƠ ĐỘNG'}
+              </em>
+            )}
           </div>
           <div className="bio-main">
             <div className={`hud-big-num ${stats.health <= 30 ? 'critical' : ''}`}>
@@ -260,14 +281,14 @@ export default function Hud({
             <div className="medkit-slots" title="Nhấn [Q] dùng Bộ cứu thương (+35 HP)">
               <small>[Q] CỨU THƯƠNG</small>
               <div>
-                {[0, 1, 2, 3, 4].map(idx => (
+                {MEDKIT_INDICES.map(idx => (
                   <i key={idx} className={idx < stats.medkits ? 'filled' : ''} />
                 ))}
               </div>
             </div>
           </div>
           <div className="segmented-hp">
-            {Array.from({ length: 20 }, (_, idx) => {
+            {HP_SEGMENT_INDICES.map(idx => {
               const threshold = (idx + 1) * 5;
               const active = stats.health >= threshold - 2;
               return (
@@ -280,17 +301,20 @@ export default function Hud({
           </div>
         </div>
 
-        {/* Center: 3-Weapon Tactical Dock + Combat KPIs */}
+        {/* Center: 4-Weapon Tactical Dock + Combat KPIs */}
         <div className="hud-center-dock">
           <div className="weapon-dock">
             {WEAPON_ORDER.map(id => {
               const w = WEAPONS[id];
               const active = stats.weapon === id;
+              const locked = Boolean(w.passcode && !minigunUnlocked);
               return (
                 <button
                   key={id}
                   type="button"
-                  className={`dock-slot ${active ? 'active' : ''}`}
+                  className={`dock-slot ${active ? 'active' : ''} ${locked ? 'locked' : ''} ${
+                    w.infiniteAmmo ? 'vip-slot' : ''
+                  }`}
                   style={{ '--slot-accent': w.accentHex } as React.CSSProperties}
                   onPointerDown={e => {
                     e.stopPropagation();
@@ -300,7 +324,15 @@ export default function Hud({
                   <span className="slot-key">[{w.slot}]</span>
                   <b>{w.code}</b>
                   <small>
-                    {stats.ammos[id]}/{w.magazine}
+                    {locked ? (
+                      <span className="slot-lock">
+                        <Lock size={10} /> MÃ
+                      </span>
+                    ) : w.infiniteAmmo ? (
+                      '∞ HÚT MÁU'
+                    ) : (
+                      `${stats.ammos[id]}/${w.magazine}`
+                    )}
                   </small>
                 </button>
               );
@@ -321,31 +353,44 @@ export default function Hud({
         </div>
 
         {/* Right: Ballistics & Magazine Telemetry */}
-        <div className="hud-panel ammo-panel">
+        <div className={`hud-panel ammo-panel ${isInfinite ? 'infinite-mode' : ''}`}>
           <div className="hud-label-row right">
             <span>{activeSpec.code}</span>
             <small>{activeSpec.label}</small>
           </div>
           <div className="ammo-main">
-            <div className={`hud-big-num ${stats.ammo === 0 ? 'critical' : ''}`}>
-              {String(stats.ammo).padStart(2, '0')}
-              <small>/{String(activeSpec.magazine).padStart(2, '0')}</small>
-            </div>
+            {isInfinite ? (
+              <div className="hud-big-num infinite-num">
+                ∞<small>VÔ HẠN ĐẠN</small>
+              </div>
+            ) : (
+              <div className={`hud-big-num ${stats.ammo === 0 ? 'critical' : ''}`}>
+                {String(stats.ammo).padStart(2, '0')}
+                <small>/{String(activeSpec.magazine).padStart(2, '0')}</small>
+              </div>
+            )}
           </div>
           <div className="ammo-pips">
-            {Array.from({ length: pipCount }, (_, idx) => (
-              <i key={idx} className={idx < filledPips ? 'on' : ''} />
+            {MAX_PIP_INDICES.slice(0, pipCount).map(idx => (
+              <i
+                key={idx}
+                className={`${idx < filledPips ? 'on' : ''} ${isInfinite ? 'vamp' : ''}`}
+              />
             ))}
           </div>
           <div className="ammo-hint">
-            {stats.reloading
-              ? 'ĐANG NẠP ĐẠN...'
-              : stats.ads
-                ? 'NGẮM QUANG HỌC SẮC NÉT (ADS)'
-                : '[R] NẠP ĐẠN · [CHUỘT PHẢI] NGẮM'}
+            {isInfinite
+              ? '⚡ BẮN HÚT MÁU · VÔ HẠN ĐẠN · KHÔNG CẦN NẠP'
+              : stats.reloading
+                ? 'ĐANG NẠP ĐẠN...'
+                : stats.ads
+                  ? 'NGẮM QUANG HỌC SẮC NÉT (ADS)'
+                  : '[R] NẠP ĐẠN · [CHUỘT PHẢI] NGẮM'}
           </div>
         </div>
       </div>
     </>
   );
 }
+
+export default memo(Hud);

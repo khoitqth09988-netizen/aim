@@ -4,8 +4,8 @@ import type { ArenaMapSpec, CoverBlock } from '../shared/maps.ts';
 import {
   createLiquidShaderMaterial,
   createNeonSignTexture,
-  type CoverSurfaceSet,
-  type PbrSurfaceSet,
+  type LazyCoverLibrary,
+  type LazyFloorLibrary,
 } from './textures.ts';
 
 export type MapBuildContext = {
@@ -20,8 +20,8 @@ export type MapBuildContext = {
   secondaryGlow: THREE.MeshStandardMaterial;
   aoShadowTex: THREE.CanvasTexture;
   facadeTex: THREE.CanvasTexture;
-  coverLib: Record<string, CoverSurfaceSet>;
-  floorLib: Record<string, PbrSurfaceSet>;
+  coverLib: LazyCoverLibrary;
+  floorLib: LazyFloorLibrary;
 };
 
 export type BuiltMapRuntime = {
@@ -51,9 +51,22 @@ export function buildDetailedArenaMap(
     facadeTex,
   } = ctx;
 
-  const mapGeometries: THREE.BufferGeometry[] = [];
+  const ownedGeometries = new Set<THREE.BufferGeometry>();
+  const geoCache = new Map<string, THREE.BufferGeometry>();
   const mapMaterials: THREE.Material[] = [];
   const mapTextures: THREE.Texture[] = [];
+
+  const getCachedGeo = (
+    key: string,
+    factory: () => THREE.BufferGeometry,
+  ): THREE.BufferGeometry => {
+    const hit = geoCache.get(key);
+    if (hit) return hit;
+    const g = factory();
+    geoCache.set(key, g);
+    ownedGeometries.add(g);
+    return g;
+  };
 
   const localMat = (
     color: string,
@@ -103,6 +116,17 @@ export function buildDetailedArenaMap(
     mapMaterials.push(liquidMat);
   }
 
+  const nonShadowMats = new Set<THREE.Material>([
+    aoMat,
+    glassMat,
+    hologramShieldMat,
+    outerRingMat,
+    accentGlow,
+    secondaryGlow,
+  ]);
+  if (liquidMat) nonShadowMats.add(liquidMat);
+  const shadowBound = spec.halfSize + 6;
+
   function addMesh(
     geo: THREE.BufferGeometry,
     mat: THREE.Material,
@@ -113,11 +137,13 @@ export function buildDetailedArenaMap(
     isSolidObstacle = false,
     castShadow = true,
   ): THREE.Mesh {
-    mapGeometries.push(geo);
+    ownedGeometries.add(geo);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y, z);
-    mesh.castShadow = castShadow;
-    mesh.receiveShadow = true;
+    const inPlayBounds =
+      parent !== mapGroup || (Math.abs(x) <= shadowBound && Math.abs(z) <= shadowBound);
+    mesh.castShadow = castShadow && inPlayBounds && !nonShadowMats.has(mat);
+    mesh.receiveShadow = inPlayBounds && mat !== aoMat && mat !== hologramShieldMat;
     parent.add(mesh);
     if (isSolidObstacle) obstacleMeshes.push(mesh);
     return mesh;
@@ -133,7 +159,14 @@ export function buildDetailedArenaMap(
     z: number,
     parent: THREE.Object3D = mapGroup,
     solid = false,
-  ) => addMesh(new THREE.BoxGeometry(w, h, d), mat, x, y, z, parent, solid);
+  ) => {
+    const geo = getCachedGeo(
+      `b:${w.toFixed(3)}:${h.toFixed(3)}:${d.toFixed(3)}`,
+      () => new THREE.BoxGeometry(w, h, d),
+    );
+    const cast = w * h * d >= 0.03;
+    return addMesh(geo, mat, x, y, z, parent, solid, cast);
+  };
 
   const rbox = (
     w: number,
@@ -146,7 +179,13 @@ export function buildDetailedArenaMap(
     z: number,
     parent: THREE.Object3D = mapGroup,
     solid = false,
-  ) => addMesh(new RoundedBoxGeometry(w, h, d, 3, rad), mat, x, y, z, parent, solid);
+  ) => {
+    const geo = getCachedGeo(
+      `rb:${w.toFixed(3)}:${h.toFixed(3)}:${d.toFixed(3)}:${rad.toFixed(3)}`,
+      () => new RoundedBoxGeometry(w, h, d, 2, rad),
+    );
+    return addMesh(geo, mat, x, y, z, parent, solid);
+  };
 
   const cyl = (
     rT: number,
@@ -159,7 +198,14 @@ export function buildDetailedArenaMap(
     z: number,
     parent: THREE.Object3D = mapGroup,
     solid = false,
-  ) => addMesh(new THREE.CylinderGeometry(rT, rB, h, segs), mat, x, y, z, parent, solid);
+  ) => {
+    const geo = getCachedGeo(
+      `c:${rT.toFixed(3)}:${rB.toFixed(3)}:${h.toFixed(3)}:${segs}`,
+      () => new THREE.CylinderGeometry(rT, rB, h, segs),
+    );
+    const cast = rB >= 0.08 && h >= 0.25;
+    return addMesh(geo, mat, x, y, z, parent, solid, cast);
+  };
 
   const cone = (
     r: number,
@@ -170,10 +216,21 @@ export function buildDetailedArenaMap(
     y: number,
     z: number,
     parent: THREE.Object3D = mapGroup,
-  ) => addMesh(new THREE.ConeGeometry(r, h, segs), mat, x, y, z, parent, false);
+  ) => {
+    const geo = getCachedGeo(
+      `cn:${r.toFixed(3)}:${h.toFixed(3)}:${segs}`,
+      () => new THREE.ConeGeometry(r, h, segs),
+    );
+    return addMesh(geo, mat, x, y, z, parent, false);
+  };
 
   function placeAoShadow(x: number, z: number, w: number, d: number): void {
-    const geo = new THREE.PlaneGeometry(w + 1.5, d + 1.5);
+    const pw = w + 1.5;
+    const pd = d + 1.5;
+    const geo = getCachedGeo(
+      `ao:${pw.toFixed(2)}:${pd.toFixed(2)}`,
+      () => new THREE.PlaneGeometry(pw, pd),
+    );
     const m = addMesh(geo, aoMat, x, 0.005, z, mapGroup, false, false);
     m.rotation.x = -Math.PI / 2;
   }
@@ -473,9 +530,10 @@ export function buildDetailedArenaMap(
     // Full-Height Multi-Part Realistic Structures
     if (spec.id === 'cargo_dock') {
       // Authentic Multi-Color ISO Corrugated Shipping Container with Locking Bars!
+      const crateSet = ctx.coverLib.get('crate');
       const cMat = localMat(containerPalette[idx % containerPalette.length], {
-        map: ctx.coverLib.crate.map,
-        normalMap: ctx.coverLib.crate.normalMap,
+        map: crateSet.map,
+        normalMap: crateSet.normalMap,
         metalness: 0.38,
         roughness: 0.54,
       });
@@ -932,6 +990,27 @@ export function buildDetailedArenaMap(
     hMesh.rotation.x = Math.PI / 2;
   }
 
+  // Freeze world matrices on all static map meshes so Three.js skips ~320 matrix updates/frame!
+  mapGroup.updateMatrixWorld(true);
+  const dynamicRoots = new Set<THREE.Object3D | null>([
+    outerRing,
+    innerRing,
+    spinGroup,
+    secondarySpinGroup,
+  ]);
+  const freezeStatic = (node: THREE.Object3D): void => {
+    if (dynamicRoots.has(node)) return;
+    if (node !== mapGroup) {
+      node.updateMatrix();
+      node.matrixAutoUpdate = false;
+    }
+    for (const child of node.children) {
+      freezeStatic(child);
+    }
+  };
+  freezeStatic(mapGroup);
+  mapGroup.updateMatrixWorld(true);
+
   return {
     outerRing,
     innerRing,
@@ -939,7 +1018,9 @@ export function buildDetailedArenaMap(
     secondarySpinGroup,
     liquidMat,
     disposeMapResources() {
-      for (const g of mapGeometries) g.dispose();
+      for (const g of ownedGeometries) g.dispose();
+      ownedGeometries.clear();
+      geoCache.clear();
       for (const m of mapMaterials) m.dispose();
       for (const t of mapTextures) t.dispose();
     },

@@ -12,17 +12,22 @@ import {
   Expand,
   Flame,
   Headphones,
+  HeartPulse,
   Infinity as InfinityIcon,
+  KeyRound,
   Keyboard,
   Layers,
+  Lock,
   Map as MapIcon,
   Maximize,
   MousePointer2,
   Sliders,
   Sparkles,
   Trophy,
+  Unlock,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from 'lucide-react';
 import Hud, {
@@ -36,7 +41,7 @@ import ScorePanel from './ScorePanel';
 import SettingsPanel from './SettingsPanel';
 import TouchControls, { type TouchBridge } from './TouchControls';
 import { SoundEngine } from '@/game/audio';
-import { renderRadar } from '@/game/radar';
+import { renderRadar, type RadarEntity } from '@/game/radar';
 import { createArenaWorld } from '@/game/world';
 import {
   computeCareerProfile,
@@ -74,13 +79,16 @@ import {
   WEAPONS,
   WEAPON_ORDER,
   computeDamage,
+  computeLifesteal,
   computePelletDirections,
+  verifyWeaponPasscode,
   type HitboxZone,
   type WeaponId,
 } from '@/shared/weapons';
 
 type Status = 'ready' | 'playing' | 'paused' | 'gameover';
 const TIME_ATTACK_SECONDS = 90;
+const UNLOCKED_BASE_ORDER: readonly WeaponId[] = ['rifle', 'shotgun', 'dmr'];
 
 function createInitialHudStats(
   mode: GameMode = 'waves',
@@ -94,6 +102,7 @@ function createInitialHudStats(
       rifle: WEAPONS.rifle.magazine,
       shotgun: WEAPONS.shotgun.magazine,
       dmr: WEAPONS.dmr.magazine,
+      minigun: WEAPONS.minigun.magazine,
     },
     kills: 0,
     shots: 0,
@@ -115,12 +124,14 @@ function createInitialHudStats(
     ads: false,
     fps: 60,
     targetEnemy: null,
+    lifestealTotal: 0,
   };
 }
 
 export default function Game() {
   const mountRef = useRef<HTMLDivElement>(null);
   const radarCanvasRef = useRef<HTMLCanvasElement>(null);
+  const passcodeInputRef = useRef<HTMLInputElement>(null);
   const touchBridgeRef = useRef<TouchBridge>({ moveX: 0, moveY: 0 });
 
   const gameRef = useRef<{
@@ -135,6 +146,7 @@ export default function Game() {
     setFire: (down: boolean) => void;
     look: (dx: number, dy: number) => void;
     selectWeapon: (w: WeaponId) => void;
+    forceEquipMinigun: (resumeMatch: boolean) => void;
     fullscreen: () => void;
     applyQuality: (q: GameSettings['quality']) => void;
     applyMap: (m: MapId) => void;
@@ -158,6 +170,15 @@ export default function Game() {
   const [startWeapon, setStartWeapon] = useState<WeaponId>('rifle');
   const startWeaponRef = useRef<WeaponId>('rifle');
 
+  // Secret 6-Barrel Lifesteal Minigun Passcode State (Requires '123')
+  const [minigunUnlocked, setMinigunUnlocked] = useState(false);
+  const minigunUnlockedRef = useRef(false);
+  const [passcodeOpen, setPasscodeOpen] = useState(false);
+  const passcodeOpenRef = useRef(false);
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [passcodeError, setPasscodeError] = useState('');
+  const resumeAfterUnlockRef = useRef(false);
+
   const [savedScores, setSavedScores] = useState<Score[]>([]);
   const [scoresOpen, setScoresOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -170,16 +191,33 @@ export default function Game() {
   const [notice, setNotice] = useState('');
   const [fullscreen, setFullscreen] = useState(false);
   const [hitState, setHitState] = useState<'none' | 'body' | 'head'>('none');
+  const [lifestealActive, setLifestealActive] = useState(false);
   const [hurt, setHurt] = useState(false);
   const [hurtAngleDeg, setHurtAngleDeg] = useState<number | null>(null);
   const [webglError, setWebglError] = useState(false);
 
   const hitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lifestealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hurtTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bannerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const killFeedSeq = useRef(1);
 
   const career = useMemo(() => computeCareerProfile(savedScores), [savedScores]);
+
+  const openPasscodeModal = useCallback((resumeAfter: boolean) => {
+    resumeAfterUnlockRef.current = resumeAfter;
+    passcodeOpenRef.current = true;
+    setPasscodeInput('');
+    setPasscodeError('');
+    setPasscodeOpen(true);
+    setTimeout(() => passcodeInputRef.current?.focus(), 30);
+  }, []);
+
+  const closePasscodeModal = useCallback(() => {
+    passcodeOpenRef.current = false;
+    setPasscodeOpen(false);
+    setPasscodeError('');
+  }, []);
 
   const showBanner = useCallback((text: string, durationMs = 2300) => {
     setBanner(text);
@@ -253,10 +291,16 @@ export default function Game() {
     }
   }, []);
 
-  const flashHit = useCallback((headshot: boolean) => {
+  const flashHit = useCallback((headshot: boolean, didLifesteal: boolean) => {
     setHitState(headshot ? 'head' : 'body');
     if (hitTimer.current) clearTimeout(hitTimer.current);
-    hitTimer.current = setTimeout(() => setHitState('none'), headshot ? 230 : 130);
+    hitTimer.current = setTimeout(() => setHitState('none'), headshot ? 220 : 120);
+
+    if (didLifesteal) {
+      setLifestealActive(true);
+      if (lifestealTimer.current) clearTimeout(lifestealTimer.current);
+      lifestealTimer.current = setTimeout(() => setLifestealActive(false), 480);
+    }
   }, []);
 
   const flashHurt = useCallback((angleDeg: number) => {
@@ -308,6 +352,8 @@ export default function Game() {
     let lastKillAt = -10;
     let elapsed = 0;
     let lastUi = 0;
+    let lastPublishAt = -1;
+    let lastRadarAt = -1;
     let recoil = 0;
     let strideAccum = 0;
     let fpsFrames = 0;
@@ -327,9 +373,23 @@ export default function Game() {
     const clock = new THREE.Clock();
     const raycaster = new THREE.Raycaster();
     const centerNdc = new THREE.Vector2(0, 0);
-    const direction = new THREE.Vector3();
 
-    function publish() {
+    // Pre-allocated scratch vectors & buffers (Zero GC in 60+ FPS hot loop!)
+    const direction = new THREE.Vector3();
+    const _muzzleOrigin = new THREE.Vector3();
+    const _rayDir = new THREE.Vector3();
+    const _rayEnd = new THREE.Vector3();
+    const _botFrom = new THREE.Vector3();
+    const _botTarget = new THREE.Vector3();
+    const _botTo = new THREE.Vector3();
+    const radarBotBuffer: RadarEntity[] = [];
+    const damageSlotDmg = new Int32Array(8);
+    const damageSlotHs = new Uint8Array(8);
+    const damageSlotPoints = Array.from({ length: 8 }, () => new THREE.Vector3());
+
+    function publish(immediate = true) {
+      if (!immediate && elapsed - lastPublishAt < 0.062) return;
+      lastPublishAt = elapsed;
       const reloadProgress =
         data.reloading && reloadUntil > reloadStartedAt
           ? Math.max(0, Math.min(1, (elapsed - reloadStartedAt) / (reloadUntil - reloadStartedAt)))
@@ -347,21 +407,58 @@ export default function Game() {
     }
 
     function selectWeapon(next: WeaponId) {
-      if (state === 'ready') {
-        world.setActiveWeaponModel(next);
-        world.updateWeaponAmmoBar(WEAPONS[next].magazine, WEAPONS[next].magazine);
+      if (WEAPONS[next].passcode && !minigunUnlockedRef.current) {
+        const wasPlaying = state === 'playing';
+        if (wasPlaying) {
+          mouseDown = false;
+          ads = false;
+          keys.clear();
+          if (document.pointerLockElement === renderer.domElement) {
+            document.exitPointerLock();
+          } else {
+            state = 'paused';
+            setStatus('paused');
+          }
+        }
+        openPasscodeModal(wasPlaying);
         return;
       }
-      if (state !== 'playing' || data.weapon === next) return;
+
+      if (state === 'ready') {
+        world.setActiveWeaponModel(next);
+        const wSpec = WEAPONS[next];
+        world.updateWeaponAmmoBar(wSpec.magazine, wSpec.magazine, wSpec.infiniteAmmo);
+        return;
+      }
+      if (state !== 'playing' && state !== 'paused') return;
+      if (data.weapon === next) return;
       data.weapon = next;
-      data.ammo = data.ammos[next];
+      const wSpec = WEAPONS[next];
+      data.ammo = wSpec.infiniteAmmo ? wSpec.magazine : data.ammos[next];
       data.reloading = false;
       reloadUntil = 0;
       world.setActiveWeaponModel(next);
-      world.syncAdsVisuals(ads, next, true);
-      world.updateWeaponAmmoBar(data.ammo, WEAPONS[next].magazine);
+      world.syncAdsVisuals(ads, next, state === 'playing');
+      world.updateWeaponAmmoBar(data.ammo, wSpec.magazine, wSpec.infiniteAmmo);
       sound.playWeaponSwitch();
-      publish();
+      publish(true);
+    }
+
+    function forceEquipMinigun(resumeMatch: boolean) {
+      const wSpec = WEAPONS.minigun;
+      if (state === 'playing' || state === 'paused') {
+        data.weapon = 'minigun';
+        data.ammo = wSpec.magazine;
+        data.ammos.minigun = wSpec.magazine;
+        data.reloading = false;
+        reloadUntil = 0;
+      }
+      world.setActiveWeaponModel('minigun');
+      world.updateWeaponAmmoBar(wSpec.magazine, wSpec.magazine, true);
+      publish(true);
+      if (resumeMatch && state === 'paused') {
+        requestLockOrTouch();
+      }
     }
 
     function heal() {
@@ -370,7 +467,7 @@ export default function Game() {
       data.medkits--;
       sound.playHeal();
       showBanner('✚ HỒI PHỤC +35 GIÁP SINH HỌC', 1400);
-      publish();
+      publish(true);
     }
 
     function jump() {
@@ -393,7 +490,8 @@ export default function Game() {
         spawnCounter = active.length;
         data.wave = 1;
         data.remaining = rosterKinds.length;
-        bots.forEach((b, i) => {
+        for (let i = 0; i < bots.length; i++) {
+          const b = bots[i];
           if (i < active.length) {
             const p = mapSpawns[i % mapSpawns.length];
             world.configureBotKind(b, active[i]);
@@ -408,13 +506,14 @@ export default function Game() {
             b.dead = true;
             b.group.visible = false;
           }
-        });
+        }
       } else {
         waveQueue = [];
         spawnCounter = 6;
         data.wave = 1;
         data.remaining = 6;
-        bots.forEach((b, i) => {
+        for (let i = 0; i < bots.length; i++) {
+          const b = bots[i];
           if (i < 6) {
             const p = mapSpawns[i % mapSpawns.length];
             const kind: BotKind = mode === 'timeattack' && i === 5 ? 'rusher' : 'striker';
@@ -430,11 +529,10 @@ export default function Game() {
             b.dead = true;
             b.group.visible = false;
           }
-        });
+        }
       }
     }
 
-    // Place showcase bots onto initial map
     initBotsForMode(gameModeRef.current);
 
     function applyMap(nextMapId: MapId) {
@@ -447,14 +545,22 @@ export default function Game() {
     function reset() {
       currentMap = world.loadMap(settingsRef.current.mapId);
       world.syncPickups([], 0);
+      world.clearActiveEffects();
       setKillFeed([]);
       setMissionCleared(false);
       setNewRecord(false);
       const mode = gameModeRef.current;
-      const weapon = startWeaponRef.current;
+      const requestedWeapon = startWeaponRef.current;
+      const weapon: WeaponId =
+        WEAPONS[requestedWeapon].passcode && !minigunUnlockedRef.current
+          ? 'rifle'
+          : requestedWeapon;
       data = createInitialHudStats(mode, weapon);
       currentTarget = null;
       elapsed = 0;
+      lastUi = 0;
+      lastPublishAt = -1;
+      lastRadarAt = -1;
       reloadStartedAt = 0;
       reloadUntil = 0;
       lastShot = -10;
@@ -475,10 +581,11 @@ export default function Game() {
       yaw = 0;
       pitch = 0;
       camera.rotation.set(0, 0, 0);
+      const wSpec = WEAPONS[weapon];
       world.setActiveWeaponModel(weapon);
-      world.updateWeaponAmmoBar(data.ammo, WEAPONS[weapon].magazine);
+      world.updateWeaponAmmoBar(data.ammo, wSpec.magazine, wSpec.infiniteAmmo);
       initBotsForMode(mode);
-      publish();
+      publish(true);
     }
 
     function finishMatch(cleared: boolean) {
@@ -492,7 +599,7 @@ export default function Game() {
       world.syncAdsVisuals(false, data.weapon, false);
       if (document.pointerLockElement) document.exitPointerLock();
       if (cleared) sound.playWaveClear();
-      publish();
+      publish(true);
     }
 
     function enterPlayingDirect() {
@@ -562,12 +669,56 @@ export default function Game() {
 
     function reload() {
       const spec = WEAPONS[data.weapon];
-      if (state !== 'playing' || data.reloading || data.ammo >= spec.magazine) return;
+      if (state !== 'playing') return;
+      if (spec.infiniteAmmo) {
+        showBanner('⚡ SÁU NÒNG VÔ HẠN ĐẠN — KHÔNG CẦN NẠP', 1100);
+        return;
+      }
+      if (data.reloading || data.ammo >= spec.magazine) return;
       data.reloading = true;
       reloadStartedAt = elapsed;
       reloadUntil = elapsed + spec.reloadSec;
       sound.playReloadStart();
-      publish();
+      publish(true);
+    }
+
+    /**
+     * Fast 2D ray-cylinder pre-filter: skips 13-mesh raycasting for any bot not near the bullet ray!
+     */
+    function findClosestBotHit(
+      origin: THREE.Vector3,
+      dir: THREE.Vector3,
+      maxRange: number,
+    ): THREE.Intersection | null {
+      let bestHit: THREE.Intersection | null = null;
+      const ox = origin.x;
+      const oz = origin.z;
+      const dx = dir.x;
+      const dz = dir.z;
+      const horizSq = dx * dx + dz * dz;
+
+      for (let i = 0; i < bots.length; i++) {
+        const b = bots[i];
+        if (b.dead || !b.group.visible) continue;
+        const bx = b.group.position.x - ox;
+        const bz = b.group.position.z - oz;
+        if (horizSq > 1e-6) {
+          const tProj = (bx * dx + bz * dz) / horizSq;
+          if (tProj < -1.0 || tProj * Math.sqrt(horizSq) > maxRange + 1.2) continue;
+          const perpX = bx - dx * tProj;
+          const perpZ = bz - dz * tProj;
+          const maxRad = 1.05 * BOT_SPECS[b.kind].scale;
+          if (perpX * perpX + perpZ * perpZ > maxRad * maxRad) continue;
+        }
+        const hits = raycaster.intersectObjects(b.hitboxMeshes, false);
+        if (hits.length > 0) {
+          const h = hits[0];
+          if (!bestHit || h.distance < bestHit.distance) {
+            bestHit = h;
+          }
+        }
+      }
+      return bestHit;
     }
 
     function shoot(now: number) {
@@ -576,64 +727,86 @@ export default function Game() {
         return;
       }
       if (!spec.auto && !triggerReleased) return;
-      if (data.ammo <= 0) {
+      if (!spec.infiniteAmmo && data.ammo <= 0) {
         reload();
         return;
       }
 
       triggerReleased = false;
       lastShot = now;
-      data.ammo--;
-      data.ammos[data.weapon] = data.ammo;
+      if (!spec.infiniteAmmo) {
+        data.ammo--;
+        data.ammos[data.weapon] = data.ammo;
+      }
       data.shots++;
+
+      if (spec.id === 'minigun') {
+        world.boostMinigunSpin();
+      }
+
       recoil = Math.min(
         1.35,
-        recoil + (spec.id === 'shotgun' ? 1.15 : spec.id === 'dmr' ? 0.95 : 0.75),
+        recoil +
+          (spec.id === 'shotgun'
+            ? 1.15
+            : spec.id === 'dmr'
+              ? 0.95
+              : spec.id === 'minigun'
+                ? 0.34
+                : 0.75),
       );
       world.triggerMuzzleFlash(spec.tracerColor, ads);
       world.spawnShellCasing();
-      world.updateWeaponAmmoBar(data.ammo, spec.magazine);
+      world.updateWeaponAmmoBar(data.ammo, spec.magazine, spec.infiniteAmmo);
       sound.playShot(spec.id);
 
       const shotYaw = yaw;
       const shotPitch = pitch;
       const rays = computePelletDirections(shotYaw, shotPitch, spec, ads, shotIndex++);
-      const muzzleOrigin =
-        ads && spec.id === 'dmr'
-          ? camera.localToWorld(new THREE.Vector3(0.08, -0.14, -0.5))
-          : weaponRig.localToWorld(new THREE.Vector3(0, 0.02, -1.0));
+
+      if (ads && spec.id === 'dmr') {
+        _muzzleOrigin.set(0.08, -0.14, -0.5);
+        camera.localToWorld(_muzzleOrigin);
+      } else {
+        _muzzleOrigin.set(0, 0.02, -1.0);
+        weaponRig.localToWorld(_muzzleOrigin);
+      }
 
       pitch = THREE.MathUtils.clamp(pitch + spec.recoilKick * (ads ? 0.55 : 1), -1.32, 1.32);
       camera.rotation.set(pitch, yaw, 0);
 
       let landedAny = false;
       let landedHeadshot = false;
-      const damageByBot = new Map<number, { dmg: number; hs: boolean; point: THREE.Vector3 }>();
+      let healedAny = false;
+      let forcePublish = false;
+      damageSlotDmg.fill(0);
+      damageSlotHs.fill(0);
 
-      for (const dirArr of rays) {
-        const rayDir = new THREE.Vector3(dirArr[0], dirArr[1], dirArr[2]);
-        raycaster.set(camera.position, rayDir);
+      for (let rIdx = 0; rIdx < rays.length; rIdx++) {
+        const dirArr = rays[rIdx];
+        _rayDir.set(dirArr[0], dirArr[1], dirArr[2]);
+        raycaster.set(camera.position, _rayDir);
         raycaster.far = spec.maxRange;
 
-        const botHits = raycaster.intersectObjects(world.botHitboxMeshes, false);
-        const validBotHit = botHits.find(h => {
-          const b = bots[h.object.userData.botIndex as number];
-          return b && !b.dead && b.group.visible;
-        });
-
+        const validBotHit = findClosestBotHit(camera.position, _rayDir, spec.maxRange);
         const obstacleHit = raycaster.intersectObjects(world.obstacleMeshes, false)[0];
-        const blocked = !!(
+        const blocked = Boolean(
           validBotHit &&
-          obstacleHit &&
-          obstacleHit.distance < validBotHit.distance - 0.05
+            obstacleHit &&
+            obstacleHit.distance < validBotHit.distance - 0.05,
         );
 
-        const end =
-          validBotHit && !blocked
-            ? validBotHit.point
-            : obstacleHit?.point ?? raycaster.ray.at(spec.maxRange, new THREE.Vector3());
+        let endPoint: THREE.Vector3;
+        if (validBotHit && !blocked) {
+          endPoint = validBotHit.point;
+        } else if (obstacleHit) {
+          endPoint = obstacleHit.point;
+        } else {
+          raycaster.ray.at(spec.maxRange, _rayEnd);
+          endPoint = _rayEnd;
+        }
 
-        world.spawnTracer(muzzleOrigin, end, spec.tracerColor);
+        world.spawnTracer(_muzzleOrigin, endPoint, spec.tracerColor);
 
         if (validBotHit && !blocked) {
           const botIdx = validBotHit.object.userData.botIndex as number;
@@ -642,14 +815,29 @@ export default function Game() {
           const dmg = computeDamage(spec.damage, zone);
           const isHs = zone === 'head';
 
-          world.spawnImpact(validBotHit.point, isHs ? '#ffe46b' : '#ff8a59', isHs ? 10 : 5);
+          world.spawnImpact(
+            validBotHit.point,
+            isHs ? '#ffe46b' : spec.lifesteal > 0 ? '#ff4d79' : '#ff8a59',
+            isHs ? 9 : 5,
+          );
 
-          const prev = damageByBot.get(botIdx);
-          if (prev) {
-            prev.dmg += dmg;
-            prev.hs = prev.hs || isHs;
-          } else {
-            damageByBot.set(botIdx, { dmg, hs: isHs, point: validBotHit.point.clone() });
+          if (damageSlotDmg[botIdx] === 0) {
+            damageSlotPoints[botIdx].copy(validBotHit.point);
+          }
+          damageSlotDmg[botIdx] += dmg;
+          if (isHs) damageSlotHs[botIdx] = 1;
+
+          // Lifesteal mechanic: heal player immediately on hit!
+          const stealHp = computeLifesteal(spec, zone);
+          if (stealHp > 0) {
+            const prevHp = data.health;
+            data.health = Math.min(100, data.health + stealHp);
+            const gained = data.health - prevHp;
+            if (gained > 0) {
+              data.lifestealTotal += gained;
+              forcePublish = true;
+            }
+            healedAny = true;
           }
 
           const wasDead = bot.dead;
@@ -662,6 +850,7 @@ export default function Game() {
             bot.dead = true;
             bot.deathAt = elapsed;
             data.kills++;
+            forcePublish = true;
 
             if (elapsed - lastKillAt <= 4.5) {
               data.streak++;
@@ -704,24 +893,34 @@ export default function Game() {
           }
           world.updateBotHealthBar(bot);
         } else if (obstacleHit) {
-          world.spawnImpact(obstacleHit.point, spec.tracerColor, 4);
+          world.spawnImpact(obstacleHit.point, spec.tracerColor, 3);
         }
       }
 
       if (settingsRef.current.showDamageNumbers) {
-        for (const info of damageByBot.values()) {
-          world.spawnDamagePopup(info.point, info.dmg, info.hs);
+        for (let bIdx = 0; bIdx < 8; bIdx++) {
+          if (damageSlotDmg[bIdx] > 0) {
+            world.spawnDamagePopup(
+              damageSlotPoints[bIdx],
+              damageSlotDmg[bIdx],
+              damageSlotHs[bIdx] === 1,
+              spec.lifesteal > 0,
+            );
+          }
         }
       }
 
       if (landedAny) {
         data.hits++;
         if (landedHeadshot) data.headshots++;
-        flashHit(landedHeadshot);
-        sound.playHit(landedHeadshot);
+        flashHit(landedHeadshot, healedAny);
+        sound.playHit(landedHeadshot, spec.lifesteal > 0);
       }
-      if (data.ammo <= 0) reload();
-      publish();
+      if (!spec.infiniteAmmo && data.ammo <= 0) {
+        reload();
+        return;
+      }
+      publish(forcePublish);
     }
 
     function applyLookDelta(dx: number, dy: number) {
@@ -751,7 +950,7 @@ export default function Game() {
     }
 
     function onDown(e: MouseEvent) {
-      if (state !== 'playing') return;
+      if (state !== 'playing' || passcodeOpenRef.current) return;
       if (e.button === 0) {
         mouseDown = true;
         triggerReleased = true;
@@ -759,7 +958,7 @@ export default function Game() {
       } else if (e.button === 2) {
         ads = true;
         world.syncAdsVisuals(true, data.weapon, true);
-        publish();
+        publish(true);
       }
     }
 
@@ -770,15 +969,16 @@ export default function Game() {
       } else if (e.button === 2) {
         ads = false;
         world.syncAdsVisuals(false, data.weapon, state === 'playing');
-        publish();
+        publish(true);
       }
     }
 
     function onWheel(e: WheelEvent) {
-      if (state !== 'playing') return;
-      const idx = WEAPON_ORDER.indexOf(data.weapon);
-      const nextIdx = (idx + (e.deltaY > 0 ? 1 : -1) + WEAPON_ORDER.length) % WEAPON_ORDER.length;
-      selectWeapon(WEAPON_ORDER[nextIdx]);
+      if (state !== 'playing' || passcodeOpenRef.current) return;
+      const cycle = minigunUnlockedRef.current ? WEAPON_ORDER : UNLOCKED_BASE_ORDER;
+      const curIdx = Math.max(0, cycle.indexOf(data.weapon));
+      const nextIdx = (curIdx + (e.deltaY > 0 ? 1 : -1) + cycle.length) % cycle.length;
+      selectWeapon(cycle[nextIdx]);
     }
 
     function onContextMenu(e: MouseEvent) {
@@ -786,6 +986,7 @@ export default function Game() {
     }
 
     function onKeyDown(e: KeyboardEvent) {
+      if (passcodeOpenRef.current) return;
       if (state !== 'playing') return;
       if (
         [
@@ -809,13 +1010,14 @@ export default function Game() {
       else if (e.code === 'Space') jump();
       else if (e.code === 'KeyC') {
         crouching = !crouching;
-        publish();
+        publish(true);
       } else if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
         crouching = true;
-        publish();
+        publish(true);
       } else if (e.code === 'Digit1') selectWeapon('rifle');
       else if (e.code === 'Digit2') selectWeapon('shotgun');
       else if (e.code === 'Digit3') selectWeapon('dmr');
+      else if (e.code === 'Digit4') selectWeapon('minigun');
       else if (e.code === 'Escape' && settingsRef.current.touchControls) pauseGame();
     }
 
@@ -823,7 +1025,7 @@ export default function Game() {
       keys.delete(e.code);
       if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
         crouching = false;
-        publish();
+        publish(true);
       }
     }
 
@@ -874,12 +1076,12 @@ export default function Game() {
       jump,
       toggleCrouch: () => {
         crouching = !crouching;
-        publish();
+        publish(true);
       },
       toggleAds: () => {
         ads = !ads;
         world.syncAdsVisuals(ads, data.weapon, state === 'playing');
-        publish();
+        publish(true);
       },
       setFire: down => {
         mouseDown = down;
@@ -888,6 +1090,7 @@ export default function Game() {
       },
       look: applyLookDelta,
       selectWeapon,
+      forceEquipMinigun,
       fullscreen: fullscreenToggle,
       applyQuality: q => world.applyQuality(q),
       applyMap,
@@ -928,17 +1131,17 @@ export default function Game() {
           }
         }
 
+        const activeSpec = WEAPONS[data.weapon];
         if (data.reloading && elapsed >= reloadUntil) {
-          const spec = WEAPONS[data.weapon];
-          data.ammo = spec.magazine;
-          data.ammos[data.weapon] = spec.magazine;
+          data.ammo = activeSpec.magazine;
+          data.ammos[data.weapon] = activeSpec.magazine;
           data.reloading = false;
-          world.updateWeaponAmmoBar(data.ammo, spec.magazine);
+          world.updateWeaponAmmoBar(data.ammo, activeSpec.magazine, activeSpec.infiniteAmmo);
           sound.playReloadDone();
-          publish();
+          publish(true);
         }
 
-        if (mouseDown && WEAPONS[data.weapon].auto) {
+        if (mouseDown && activeSpec.auto) {
           shoot(elapsed);
         }
 
@@ -956,14 +1159,13 @@ export default function Game() {
         camera.position.y = eyeHeight + playerFootY;
 
         // Smooth FOV & ADS optical zoom
-        const activeSpec = WEAPONS[data.weapon];
         const targetFov = settingsRef.current.fov * (ads ? activeSpec.adsZoom : 1);
         if (Math.abs(camera.fov - targetFov) > 0.05) {
           camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(1, dt * 15));
           camera.updateProjectionMatrix();
         }
 
-        // Horizontal movement against active map's coverBlocks & halfSize
+        // Horizontal movement
         const keyFwd =
           Number(keys.has('KeyW') || keys.has('ArrowUp')) -
           Number(keys.has('KeyS') || keys.has('ArrowDown'));
@@ -979,8 +1181,10 @@ export default function Game() {
         const sprinting = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && !crouching && !ads;
         const baseSpeed = crouching ? 3.1 : ads ? 3.7 : sprinting ? 8.1 : 5.4;
 
-        const dx = (normStrafe * Math.cos(yaw) - normFwd * Math.sin(yaw)) * baseSpeed * dt;
-        const dz = (-normFwd * Math.cos(yaw) - normStrafe * Math.sin(yaw)) * baseSpeed * dt;
+        const cosYaw = Math.cos(yaw);
+        const sinYaw = Math.sin(yaw);
+        const dx = (normStrafe * cosYaw - normFwd * sinYaw) * baseSpeed * dt;
+        const dz = (-normFwd * cosYaw - normStrafe * sinYaw) * baseSpeed * dt;
 
         let movedDist = 0;
         if (
@@ -1017,8 +1221,7 @@ export default function Game() {
           }
         }
 
-        // Precision ADS Sight Alignment: open hollow window centered at (0, -0.242),
-        // damped vertical recoil in ADS so gun body NEVER blocks sightline!
+        // Precision ADS Sight Alignment
         recoil = Math.max(0, recoil - dt * 7.2);
         world.syncAdsVisuals(ads, data.weapon, true);
 
@@ -1064,10 +1267,12 @@ export default function Game() {
                 rifle: WEAPONS.rifle.magazine,
                 shotgun: WEAPONS.shotgun.magazine,
                 dmr: WEAPONS.dmr.magazine,
+                minigun: WEAPONS.minigun.magazine,
               };
               data.ammo = data.ammos[data.weapon];
               data.reloading = false;
-              world.updateWeaponAmmoBar(data.ammo, WEAPONS[data.weapon].magazine);
+              const curSpec = WEAPONS[data.weapon];
+              world.updateWeaponAmmoBar(data.ammo, curSpec.magazine, curSpec.infiniteAmmo);
               data.health = Math.min(100, data.health + 15);
             }
             data.points += 50;
@@ -1078,14 +1283,17 @@ export default function Game() {
                 : '⚡ ĐẦY ĐẠN TOÀN BỘ VŨ KHÍ & +15 HP',
               1700,
             );
-            publish();
+            publish(true);
           }
         }
         world.syncPickups(pickups, elapsed);
 
-        // Wave progression check
+        // Wave progression check (Zero-allocation loop)
         if (data.mode === 'waves') {
-          const aliveCount = bots.filter(b => !b.dead && b.group.visible).length;
+          let aliveCount = 0;
+          for (let i = 0; i < bots.length; i++) {
+            if (!bots[i].dead && bots[i].group.visible) aliveCount++;
+          }
           if (aliveCount === 0 && waveQueue.length === 0) {
             if (!nextWaveAt) {
               nextWaveAt = elapsed + 2.3;
@@ -1096,7 +1304,7 @@ export default function Game() {
               showBanner(
                 `HOÀN THÀNH ĐỢT ${String(data.wave).padStart(2, '0')} · +${waveBonus} PTS · +1 MÁU`,
               );
-              publish();
+              publish(true);
             } else if (elapsed >= nextWaveAt) {
               nextWaveAt = 0;
               data.wave++;
@@ -1105,7 +1313,8 @@ export default function Game() {
               waveQueue = nextRoster.slice(6);
               data.remaining = nextRoster.length;
               const respawns = currentMap.respawnSpots;
-              bots.forEach((b, idx) => {
+              for (let idx = 0; idx < bots.length; idx++) {
+                const b = bots[idx];
                 if (idx < active.length) {
                   const spot = respawns[(idx + data.wave) % respawns.length];
                   world.configureBotKind(b, active[idx]);
@@ -1119,11 +1328,11 @@ export default function Game() {
                   b.dead = true;
                   b.group.visible = false;
                 }
-              });
+              }
               showBanner(
                 `ĐỢT ${String(data.wave).padStart(2, '0')} XUẤT KÍCH · ${nextRoster.length} MỤC TIÊU`,
               );
-              publish();
+              publish(true);
             }
           }
         }
@@ -1131,8 +1340,9 @@ export default function Game() {
         const diff = DIFFICULTY_TUNING[difficultyRef.current];
         const respawns = currentMap.respawnSpots;
 
-        bots.forEach((bot, i) => {
-          if (state !== 'playing') return;
+        for (let i = 0; i < bots.length; i++) {
+          if (state !== 'playing') break;
+          const bot = bots[i];
           if (bot.dead) {
             if (bot.group.visible) {
               bot.group.rotation.z = Math.min(1.4, (elapsed - bot.deathAt) * 4.2);
@@ -1143,7 +1353,7 @@ export default function Game() {
               if (data.mode === 'waves') {
                 if (waveQueue.length === 0) {
                   bot.cooldown = Number.POSITIVE_INFINITY;
-                  return;
+                  continue;
                 }
                 nextKind = waveQueue.shift()!;
               } else {
@@ -1158,20 +1368,14 @@ export default function Game() {
               bot.group.rotation.z = 0;
               bot.cooldown = data.mode === 'timeattack' ? 1.2 : 1.7;
             }
-            return;
+            continue;
           }
 
           const botSpec = BOT_SPECS[bot.kind];
-          bot.hitFlash = Math.max(0, bot.hitFlash - dt);
-          (bot.body.material as THREE.MeshStandardMaterial).emissive.set(
-            bot.hitFlash > 0
-              ? '#ff6644'
-              : settingsRef.current.enemyHighlight
-                ? botSpec.glowColor
-                : '#000000',
-          );
-          (bot.body.material as THREE.MeshStandardMaterial).emissiveIntensity =
-            bot.hitFlash > 0 ? 1.1 : settingsRef.current.enemyHighlight ? 0.16 : 0;
+          if (bot.hitFlash > 0) {
+            bot.hitFlash = Math.max(0, bot.hitFlash - dt);
+          }
+          world.setBotHitFlashVisual(bot, bot.hitFlash > 0);
 
           direction.set(
             camera.position.x - bot.group.position.x,
@@ -1181,11 +1385,11 @@ export default function Game() {
           const dist = direction.length();
           bot.group.rotation.y = Math.atan2(direction.x, direction.z);
 
-          bot.limbs.forEach((limb, limbIndex) => {
-            limb.rotation.x =
-              Math.sin(elapsed * 7.5 + bot.phase + (limbIndex % 2 ? Math.PI : 0)) *
-              (dist > botSpec.stopDistance ? 0.34 : 0.05);
-          });
+          const limbAmp = dist > botSpec.stopDistance ? 0.34 : 0.05;
+          for (let lIdx = 0; lIdx < bot.limbs.length; lIdx++) {
+            bot.limbs[lIdx].rotation.x =
+              Math.sin(elapsed * 7.5 + bot.phase + (lIdx % 2 ? Math.PI : 0)) * limbAmp;
+          }
 
           if (dist > botSpec.stopDistance) {
             const [vx, vz] = steerTowardTarget(
@@ -1243,20 +1447,22 @@ export default function Game() {
           if (dist < botSpec.fireRange && bot.cooldown <= 0) {
             bot.cooldown =
               (botSpec.cooldownBase + Math.random() * botSpec.cooldownJitter) * diff.cooldownMult;
-            const from = bot.group.position
-              .clone()
-              .add(new THREE.Vector3(0, 1.5 * botSpec.scale, 0));
-            const targetPoint = camera.position.clone().add(new THREE.Vector3(0, -0.1, 0));
-            const to = targetPoint.clone().sub(from);
-            const distance = to.length();
-            raycaster.set(from, to.normalize());
+            _botFrom.set(
+              bot.group.position.x,
+              bot.group.position.y + 1.5 * botSpec.scale,
+              bot.group.position.z,
+            );
+            _botTarget.set(camera.position.x, camera.position.y - 0.1, camera.position.z);
+            _botTo.subVectors(_botTarget, _botFrom);
+            const distance = _botTo.length();
+            _botTo.multiplyScalar(1 / Math.max(1e-4, distance));
+            raycaster.set(_botFrom, _botTo);
             raycaster.far = distance;
-            const blocked = raycaster
-              .intersectObjects(world.obstacleMeshes, false)
-              .some(h => h.distance < distance - 0.25);
+            const obsHits = raycaster.intersectObjects(world.obstacleMeshes, false);
+            const blocked = obsHits.length > 0 && obsHits[0].distance < distance - 0.25;
 
             if (!blocked) {
-              world.spawnTracer(from, targetPoint, botSpec.glowColor);
+              world.spawnTracer(_botFrom, _botTarget, botSpec.glowColor);
               const dmg = Math.max(1, Math.round(botSpec.damage * diff.damageMult));
               data.health = Math.max(0, data.health - dmg);
 
@@ -1267,25 +1473,34 @@ export default function Game() {
               const relDeg = ((worldBearing + yaw) * 180) / Math.PI;
               flashHurt(relDeg);
               sound.playHurt();
-              publish();
+              publish(true);
             }
             if (data.health <= 0) {
               finishMatch(false);
             }
           }
-        });
+        }
 
-        // Update 2D Tactical Radar with active map layout
-        if (settingsRef.current.showMinimap && radarCanvasRef.current) {
-          const activeBots = bots
-            .filter(b => !b.dead && b.group.visible)
-            .map(b => ({ x: b.group.position.x, z: b.group.position.z, kind: b.kind }));
+        // Throttled 30 Hz Zero-Allocation Tactical Radar Redraw
+        if (
+          settingsRef.current.showMinimap &&
+          radarCanvasRef.current &&
+          elapsed - lastRadarAt >= 0.033
+        ) {
+          lastRadarAt = elapsed;
+          radarBotBuffer.length = 0;
+          for (let i = 0; i < bots.length; i++) {
+            const b = bots[i];
+            if (!b.dead && b.group.visible) {
+              radarBotBuffer.push({ x: b.group.position.x, z: b.group.position.z, kind: b.kind });
+            }
+          }
           renderRadar(
             radarCanvasRef.current,
             camera.position.x,
             camera.position.z,
             yaw,
-            activeBots,
+            radarBotBuffer,
             pickups,
             currentMap.accentColor,
             elapsed,
@@ -1296,14 +1511,9 @@ export default function Game() {
 
         if (elapsed - lastUi > 0.1) {
           lastUi = elapsed;
-          // Detect enemy directly under center crosshair for instant HUD Target Lock & HP bar
           raycaster.setFromCamera(centerNdc, camera);
           raycaster.far = 75;
-          const bHits = raycaster.intersectObjects(world.botHitboxMeshes, false);
-          const firstBotHit = bHits.find(h => {
-            const b = bots[h.object.userData.botIndex as number];
-            return b && !b.dead && b.group.visible;
-          });
+          const firstBotHit = findClosestBotHit(camera.position, raycaster.ray.direction, 75);
           let targetedBotIndex = -1;
           if (firstBotHit) {
             const obs = raycaster.intersectObjects(world.obstacleMeshes, false)[0];
@@ -1324,12 +1534,13 @@ export default function Game() {
           } else {
             currentTarget = null;
           }
-          bots.forEach((b, idx) => {
+          for (let idx = 0; idx < bots.length; idx++) {
+            const b = bots[idx];
             if (!b.dead && b.group.visible) {
               world.updateBotHealthBar(b, idx === targetedBotIndex);
             }
-          });
-          publish();
+          }
+          publish(true);
         }
       } else if (state === 'ready') {
         weaponRig.visible = false;
@@ -1368,10 +1579,11 @@ export default function Game() {
       world.dispose();
       sound.dispose();
       if (hitTimer.current) clearTimeout(hitTimer.current);
+      if (lifestealTimer.current) clearTimeout(lifestealTimer.current);
       if (hurtTimer.current) clearTimeout(hurtTimer.current);
       if (bannerTimer.current) clearTimeout(bannerTimer.current);
     };
-  }, [flashHit, flashHurt, pushKillFeed, saveScore, showBanner]);
+  }, [flashHit, flashHurt, openPasscodeModal, pushKillFeed, saveScore, showBanner]);
 
   useEffect(() => {
     if ('serviceWorker' in navigator && process.env.NODE_ENV === 'production') {
@@ -1384,6 +1596,34 @@ export default function Game() {
     const idx = MAP_ORDER.indexOf(settings.mapId);
     const nextIdx = (idx + delta + MAP_ORDER.length) % MAP_ORDER.length;
     updateSettings({ ...settings, mapId: MAP_ORDER[nextIdx] });
+  }
+
+  function handleSelectArsenalWeapon(id: WeaponId) {
+    if (WEAPONS[id].passcode && !minigunUnlockedRef.current) {
+      openPasscodeModal(false);
+      return;
+    }
+    startWeaponRef.current = id;
+    setStartWeapon(id);
+    gameRef.current?.selectWeapon(id);
+  }
+
+  function handleSubmitPasscode(e: React.FormEvent) {
+    e.preventDefault();
+    if (verifyWeaponPasscode('minigun', passcodeInput)) {
+      minigunUnlockedRef.current = true;
+      setMinigunUnlocked(true);
+      startWeaponRef.current = 'minigun';
+      setStartWeapon('minigun');
+      const shouldResume = resumeAfterUnlockRef.current;
+      closePasscodeModal();
+      soundRef.current?.playUnlock();
+      showBanner('🔓 ĐÃ MỞ KHÓA SÁU NÒNG VULCAN-X6 · HÚT MÁU & VÔ HẠN ĐẠN!', 2800);
+      gameRef.current?.forceEquipMinigun(shouldResume);
+    } else {
+      soundRef.current?.playLockedError();
+      setPasscodeError('Mật khẩu không chính xác! Vui lòng nhập đúng mật khẩu bảo mật.');
+    }
   }
 
   const activeMap = ARENA_MAPS[settings.mapId] ?? ARENA_MAPS.sector07;
@@ -1418,9 +1658,9 @@ export default function Game() {
           <div>
             <div className="brand-name">
               AIM<span>FORGE</span>
-              <i>5.0</i>
+              <i>5.1</i>
             </div>
-            <div className="brand-sub">11 REALISTIC PBR MAPS · ULTRA HDR ENGINE</div>
+            <div className="brand-sub">11 REALISTIC PBR MAPS · VULCAN-X6 ENGINE</div>
           </div>
         </div>
 
@@ -1483,7 +1723,9 @@ export default function Game() {
             stats={stats}
             settings={settings}
             mapCode={activeMap.code}
+            minigunUnlocked={minigunUnlocked}
             hitState={hitState}
+            lifestealActive={lifestealActive}
             hurtAngleDeg={hurtAngleDeg}
             banner={banner}
             killFeed={killFeed}
@@ -1522,7 +1764,7 @@ export default function Game() {
                     : 'BÁO CÁO SAU TRẬN ĐẤU'
                   : status === 'paused'
                     ? 'TẠM DỪNG MÔ PHỎNG'
-                    : '11 ĐẤU TRƯỜNG 3D · 10 BẢN ĐỒ MỚI'}
+                    : '11 ĐẤU TRƯỜNG PBR · SÚNG SÁU NÒNG BÍ MẬT'}
               </div>
 
               <h1>
@@ -1563,7 +1805,7 @@ export default function Game() {
                     <span>
                       MAP #{String(activeMap.index).padStart(2, '0')}/11 · {activeMap.combatTag}
                     </span>
-                    {activeMap.isNew && <em>MỚI</em>}
+                    {activeMap.isNew && <em>PBR</em>}
                   </div>
                   <b>{activeMap.name}</b>
                 </div>
@@ -1721,7 +1963,7 @@ export default function Game() {
 
               <div className="deck-links">
                 <span className="offline-ready">
-                  <i /> 100% OFFLINE · KÍNH NGẮM QUANG HỌC SẮC NÉT
+                  <i /> 100% OFFLINE · ĐÃ TỐI ƯU HÓA ENGINE ZERO-GC
                 </span>
                 <button type="button" className="text-link-btn" onClick={() => setScoresOpen(true)}>
                   <Trophy size={14} /> HỒ SƠ &amp; KỶ LỤC ({savedScores.length}) ↗
@@ -1736,7 +1978,7 @@ export default function Game() {
               )}
             </div>
 
-            {/* Right Column: Post-Match Debrief OR Interactive Weapon Loadout Inspector */}
+            {/* Right Column: Post-Match Debrief OR Interactive 4-Weapon Loadout Inspector */}
             <aside className="intel-deck">
               {status === 'gameover' ? (
                 <div className="debrief-card">
@@ -1786,24 +2028,25 @@ export default function Game() {
                 <div className="arsenal-card">
                   <div className="intel-head">
                     <span>KHO VŨ KHÍ QUANG HỌC</span>
-                    <small>PHÍM 1 · 2 · 3 TRONG TRẬN</small>
+                    <small>PHÍM 1 · 2 · 3 · 4 TRONG TRẬN</small>
                   </div>
 
                   <div className="arsenal-tabs">
                     {WEAPON_ORDER.map(id => {
                       const w = WEAPONS[id];
+                      const locked = Boolean(w.passcode && !minigunUnlocked);
                       return (
                         <button
                           key={id}
                           type="button"
-                          className={startWeapon === id ? 'active' : ''}
-                          onClick={() => {
-                            startWeaponRef.current = id;
-                            setStartWeapon(id);
-                            gameRef.current?.selectWeapon(id);
-                          }}
+                          className={`${startWeapon === id ? 'active' : ''} ${
+                            w.infiniteAmmo ? 'vip-tab' : ''
+                          }`}
+                          onClick={() => handleSelectArsenalWeapon(id)}
                         >
-                          <small>[{w.slot}]</small> {w.code}
+                          <small>[{w.slot}]</small>
+                          {locked ? <Lock size={11} /> : w.infiniteAmmo ? <Unlock size={11} /> : null}
+                          {w.code}
                         </button>
                       );
                     })}
@@ -1815,6 +2058,17 @@ export default function Game() {
                       <span>{inspectedWeapon.label}</span>
                     </div>
                     <p>{inspectedWeapon.description}</p>
+
+                    {inspectedWeapon.infiniteAmmo && (
+                      <div className="vip-perks-row">
+                        <span className="vip-perk-chip">
+                          <HeartPulse size={11} /> HÚT MÁU +{inspectedWeapon.lifesteal} HP/VIÊN
+                        </span>
+                        <span className="vip-perk-chip">
+                          <InfinityIcon size={11} /> VÔ HẠN ĐẠN · KHÔNG CẦN NẠP
+                        </span>
+                      </div>
+                    )}
 
                     <div className="stat-bars">
                       <div>
@@ -1859,6 +2113,69 @@ export default function Game() {
         </div>
       )}
 
+      {/* Secret 6-Barrel Lifesteal Gatling Passcode Modal */}
+      {passcodeOpen && (
+        <div className="modal-backdrop" onClick={closePasscodeModal}>
+          <section
+            className="modal-card passcode-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mở khóa Súng Sáu Nòng VULCAN-X6"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div>
+                <span className="modal-eyebrow" style={{ color: '#ff6b92' }}>
+                  VŨ KHÍ TỐI MẬT · 6 NÒNG XOAY HÚT MÁU · VÔ HẠN ĐẠN
+                </span>
+                <h2>
+                  <KeyRound size={22} /> NHẬP MẬT KHẨU VULCAN-X6
+                </h2>
+              </div>
+              <button className="icon-close" onClick={closePasscodeModal} aria-label="Đóng">
+                <X size={19} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitPasscode}>
+              <div className="passcode-body">
+                <p className="passcode-desc">
+                  Nhập mật khẩu bảo mật để mở khóa đại liên 6 nòng <strong>VULCAN-X6</strong> (bắn
+                  hút máu hồi giáp tức thì, vô hạn đạn, không bao giờ cần nạp đạn):
+                </p>
+                <input
+                  ref={passcodeInputRef}
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="•••"
+                  value={passcodeInput}
+                  onChange={e => {
+                    setPasscodeInput(e.target.value);
+                    if (passcodeError) setPasscodeError('');
+                  }}
+                  className="passcode-input"
+                />
+                {passcodeError && <div className="passcode-error">{passcodeError}</div>}
+              </div>
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="tactical-btn secondary"
+                  onClick={closePasscodeModal}
+                >
+                  HỦY BỎ
+                </button>
+                <button type="submit" className="tactical-btn vampire">
+                  MỞ KHÓA &amp; TRANG BỊ NGAY
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
       {mapsOpen && (
         <MapSelectorModal
           selectedMapId={settings.mapId}
@@ -1899,10 +2216,10 @@ export default function Game() {
             </span>
           </div>
           <div>
-            <span className="key-icon">1-3</span>
+            <span className="key-icon">1-4</span>
             <span>
-              <b>PHÍM 1 · 2 · 3</b>
-              <small>ĐỔI SÚNG NHANH</small>
+              <b>PHÍM 1 · 2 · 3 · 4</b>
+              <small>[4] SÁU NÒNG BÍ MẬT</small>
             </span>
           </div>
           <div>
@@ -1918,7 +2235,7 @@ export default function Game() {
           <span>ÂM THANH 3D TỔNG HỢP</span>
           <i />
           <b>
-            <Flame size={13} /> <Zap size={13} /> AIMFORGE 5.0 · 11 MAPS PBR
+            <Flame size={13} /> <Zap size={13} /> AIMFORGE 5.1 · VULCAN-X6 PBR
           </b>
         </div>
       </footer>

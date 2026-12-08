@@ -667,12 +667,16 @@ h1 em {
 
 .arsenal-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 6px;
 }
 
 .arsenal-tabs button {
-  padding: 9px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 9px 8px;
   background: rgba(14, 30, 32, 0.8);
   border: 1px solid rgba(180, 235, 215, 0.18);
   color: #9cb6ae;
@@ -685,12 +689,22 @@ h1 em {
 
 .arsenal-tabs button small {
   color: #6d8a81;
-  margin-right: 2px;
+}
+
+.arsenal-tabs button.vip-tab {
+  border-color: rgba(255, 77, 121, 0.45);
+  color: #ffd0dc;
 }
 
 .arsenal-tabs button.active {
   border-color: var(--theme-accent);
   background: rgba(105, 247, 198, 0.16);
+  color: #ffffff;
+}
+
+.arsenal-tabs button.vip-tab.active {
+  border-color: #ff4d79;
+  background: rgba(255, 77, 121, 0.22);
   color: #ffffff;
 }
 
@@ -2663,3 +2677,140 @@ h1 em {
     animation: none;
   }
 }
+
+/* =========================================================================
+   VULCAN-X6 6-Barrel Lifesteal Gatling & Security Passcode Modal
+   ========================================================================= */
+.dock-slot.vip-slot {
+  border-color: rgba(255, 77, 121, 0.36);
+}
+
+.dock-slot.vip-slot.active {
+  border-color: rgba(255, 110, 145, 0.55);
+  border-bottom-color: #ff4d79;
+  background: rgba(54, 16, 28, 0.86);
+}
+
+.dock-slot.locked {
+  opacity: 0.82;
+  border-style: dashed;
+}
+
+.slot-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #ff9ab2;
+}
+
+.hud-big-num.infinite-num {
+  color: #ff6b92;
+  text-shadow: 0 0 18px rgba(255, 77, 121, 0.45);
+}
+
+.hud-big-num.infinite-num small {
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: #ffc2d1;
+  margin-left: 6px;
+}
+
+.ammo-pips i.vamp.on {
+  background: linear-gradient(180deg, #ff7a9c, #ff3366);
+  box-shadow: 0 0 6px rgba(255, 65, 115, 0.5);
+}
+
+.ammo-panel.infinite-mode {
+  border-color: rgba(255, 77, 121, 0.42);
+}
+
+.bio-panel.siphoning {
+  border-color: rgba(126, 255, 191, 0.65);
+  box-shadow: 0 0 22px rgba(255, 77, 121, 0.24);
+}
+
+.stance-tag.lifesteal {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(255, 64, 112, 0.24);
+  border-color: #ff5c86;
+  color: #ffd6e1;
+}
+
+.vip-perks-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.vip-perk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  background: rgba(255, 77, 121, 0.16);
+  border: 1px solid rgba(255, 77, 121, 0.45);
+  color: #ffd7e1;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+}
+
+.passcode-modal {
+  width: min(440px, 100%);
+  border-color: rgba(255, 77, 121, 0.55);
+  background: linear-gradient(165deg, #161019 0%, #0b1619 100%);
+}
+
+.passcode-body {
+  padding: 18px 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.passcode-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #c2d6cf;
+}
+
+.passcode-input {
+  width: 100%;
+  padding: 13px 16px;
+  background: #070e11;
+  border: 1.5px solid rgba(255, 92, 134, 0.5);
+  color: #ffffff;
+  font: 800 22px 'Barlow Condensed', Arial, sans-serif;
+  letter-spacing: 6px;
+  text-align: center;
+  outline: none;
+}
+
+.passcode-input:focus {
+  border-color: #ff4d79;
+  box-shadow: 0 0 18px rgba(255, 77, 121, 0.28);
+}
+
+.passcode-error {
+  padding: 8px 11px;
+  background: rgba(255, 65, 65, 0.16);
+  border: 1px solid rgba(255, 90, 90, 0.5);
+  color: #ff9c9c;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.tactical-btn.vampire {
+  background: #ff4d79;
+  color: #16040a;
+}
+
+.tactical-btn.vampire:hover {
+  filter: brightness(1.1);
+}
+
