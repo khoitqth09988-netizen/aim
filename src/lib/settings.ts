@@ -29,7 +29,7 @@ export type GameSettings = {
   touchControls: boolean;
 };
 
-export const SETTINGS_KEY = 'aimforge-settings-v2';
+export const SETTINGS_KEY = 'aimforge-settings-v3';
 
 export const CROSSHAIR_COLORS: readonly { value: string; label: string }[] = [
   { value: '#b9f8d5', label: 'NGỌC LỤC' },
@@ -43,9 +43,9 @@ export const DEFAULT_SETTINGS: GameSettings = {
   agentSkin: 'cyber_emerald',
   sensitivity: 1.0,
   fov: 76,
-  volume: 0.78,
+  volume: 0.82,
   muted: false,
-  bgmEnabled: true,
+  bgmEnabled: false,
   crosshairStyle: 'cross',
   crosshairColor: '#b9f8d5',
   quality: 'ultra',
@@ -124,10 +124,14 @@ export function sanitizeSettings(raw: unknown): GameSettings {
 export function readSettings(): GameSettings {
   if (typeof window === 'undefined') return { ...DEFAULT_SETTINGS };
   try {
-    const raw =
-      localStorage.getItem(SETTINGS_KEY) || localStorage.getItem('aimforge-settings-v1');
-    if (!raw) return { ...DEFAULT_SETTINGS };
-    return sanitizeSettings(JSON.parse(raw));
+    const v3 = localStorage.getItem(SETTINGS_KEY);
+    if (v3) return sanitizeSettings(JSON.parse(v3));
+
+    const legacy =
+      localStorage.getItem('aimforge-settings-v2') || localStorage.getItem('aimforge-settings-v1');
+    if (!legacy) return { ...DEFAULT_SETTINGS };
+    const parsed = JSON.parse(legacy) as Record<string, unknown>;
+    return sanitizeSettings({ ...parsed, bgmEnabled: false });
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
