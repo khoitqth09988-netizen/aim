@@ -9,14 +9,17 @@ import {
   AGENT_SKINS,
   ARENA_THEMES,
   BOT_SPECS,
+  BOT_WEAPON_TUNING,
+  pickBotLoadout,
   type AgentSkinId,
   type ArenaTheme,
   type BotKind,
+  type BotLoadoutId,
   type PickupData,
 } from '../shared/bots.ts';
 import { ARENA_MAPS, type ArenaMapSpec, type MapId } from '../shared/maps.ts';
 import type { HitboxZone, WeaponId } from '../shared/weapons.ts';
-import type { GraphicsQuality } from '../lib/settings.ts';
+import type { CameraPerspective, GraphicsQuality } from '../lib/settings.ts';
 import { buildDetailedArenaMap, type BuiltMapRuntime } from './mapBuilder.ts';
 import {
   createCoverLibrary,
@@ -30,18 +33,22 @@ import {
 export type BotActor = {
   index: number;
   kind: BotKind;
+  loadout: BotLoadoutId;
   group: THREE.Group;
   torsoGroup: THREE.Group;
+  rightArmPivot: THREE.Group;
+  leftArmPivot: THREE.Group;
   body: THREE.Mesh;
   hitboxMeshes: THREE.Mesh[];
   armorMeshes: THREE.Mesh[];
   secondaryMeshes: THREE.Mesh[];
   glowMeshes: THREE.Mesh[];
-  strikerGear: THREE.Object3D[];
   rusherGear: THREE.Object3D[];
+  roninGear: THREE.Object3D[];
   phantomGear: THREE.Object3D[];
   wardenGear: THREE.Object3D[];
   heavyGear: THREE.Object3D[];
+  loadoutGroups: Record<BotLoadoutId, THREE.Group>;
   limbs: THREE.Object3D[];
   hpSprite: THREE.Sprite;
   hpCanvas: HTMLCanvasElement;
@@ -51,10 +58,32 @@ export type BotActor = {
   speed: number;
   phase: number;
   cooldown: number;
+  slashAnim: number;
   dead: boolean;
   hitFlash: number;
   wasFlashing: boolean;
   deathAt: number;
+};
+
+export type PlayerAvatarPoseInput = {
+  x: number;
+  footY: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  moveForward: number;
+  moveStrafe: number;
+  sprinting: boolean;
+  crouching: boolean;
+  airborne: boolean;
+  ads: boolean;
+  reloading: boolean;
+  recoil: number;
+  inspectWave: number;
+  cameraMode: CameraPerspective;
+  inLobbyShowcase: boolean;
+  elapsedSec: number;
+  dt: number;
 };
 
 type PooledTracer = {
@@ -112,6 +141,14 @@ type PooledShockwave = {
   active: boolean;
 };
 
+type PooledSlashArc = {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  active: boolean;
+};
+
 type PooledPopup = {
   sprite: THREE.Sprite;
   mat: THREE.SpriteMaterial;
@@ -143,18 +180,18 @@ function drawBotHpBar(
   ctx.fillRect(6, 8, w - 12, h - 16);
   ctx.strokeRect(6, 8, w - 12, h - 16);
 
-  ctx.font = 'bold 18px Barlow, Arial, sans-serif';
+  ctx.font = 'bold 15px Barlow, Arial, sans-serif';
   ctx.fillStyle = '#f4fbf8';
   ctx.textAlign = 'left';
-  ctx.fillText(label, 16, 28);
+  ctx.fillText(label, 14, 28);
 
   ctx.textAlign = 'right';
   ctx.fillStyle = glowColor;
-  ctx.fillText(`${Math.max(1, Math.round(ratio * 100))}%`, w - 16, 28);
+  ctx.fillText(`${Math.max(1, Math.round(ratio * 100))}%`, w - 14, 28);
 
-  const bx = 16;
+  const bx = 14;
   const by = 36;
-  const bw = w - 32;
+  const bw = w - 28;
   const bh = 10;
   ctx.fillStyle = 'rgba(255,255,255,0.16)';
   ctx.fillRect(bx, by, bw, bh);
@@ -189,7 +226,7 @@ export function createArenaWorld(mount: HTMLElement) {
   const envRoom = new RoomEnvironment();
   const envRT = pmrem.fromScene(envRoom, 0.04);
   scene.environment = envRT.texture;
-  scene.environmentIntensity = 0.86;
+  scene.environmentIntensity = 0.88;
   envRoom.dispose();
   pmrem.dispose();
 
@@ -203,7 +240,7 @@ export function createArenaWorld(mount: HTMLElement) {
   camera.rotation.order = 'YXZ';
   scene.add(camera);
 
-  // Half-resolution mipmap HDR Bloom pipeline (~60% faster GPU fill-rate, silky cinematic glow!)
+  // Half-resolution mipmap HDR Bloom pipeline
   const composer = new EffectComposer(renderer);
   const renderPass = new RenderPass(scene, camera);
   const bloomPass = new UnrealBloomPass(
@@ -337,6 +374,16 @@ export function createArenaWorld(mount: HTMLElement) {
     emissiveIntensity: 2.5,
     roughness: 0.2,
   });
+  const shotgunAmberGlow = permMat('#ffb357', {
+    emissive: '#ff9630',
+    emissiveIntensity: 2.4,
+    roughness: 0.2,
+  });
+  const dmrIceGlow = permMat('#56dcff', {
+    emissive: '#2ecaff',
+    emissiveIntensity: 2.5,
+    roughness: 0.2,
+  });
   const plasmaCyanGlow = permMat('#2af5d6', {
     emissive: '#18f0cf',
     emissiveIntensity: 2.8,
@@ -347,16 +394,21 @@ export function createArenaWorld(mount: HTMLElement) {
     emissiveIntensity: 2.7,
     roughness: 0.18,
   });
+  const katanaBladeGlow = permMat('#ff3864', {
+    emissive: '#ff1f52',
+    emissiveIntensity: 3.1,
+    roughness: 0.14,
+  });
 
-  // Customizable First-Person Player Agent Suit Materials
+  // Customizable Player Agent Suit Materials (Shared by 1st-Person Hands & Full-Body 3D Hero!)
   const initSkin = AGENT_SKINS.cyber_emerald;
-  const gloveSuit = permMat(initSkin.suitColor, { metalness: 0.26, roughness: 0.64 });
-  const gloveArmor = permMat(initSkin.armorColor, { metalness: 0.64, roughness: 0.3 });
-  const gloveTrim = permMat(initSkin.trimColor, { metalness: 0.82, roughness: 0.22 });
+  const gloveSuit = permMat(initSkin.suitColor, { metalness: 0.28, roughness: 0.58 });
+  const gloveArmor = permMat(initSkin.armorColor, { metalness: 0.68, roughness: 0.26 });
+  const gloveTrim = permMat(initSkin.trimColor, { metalness: 0.86, roughness: 0.18 });
   const gloveGlow = permMat(initSkin.glowColor, {
     emissive: initSkin.glowColor,
-    emissiveIntensity: 2.4,
-    roughness: 0.2,
+    emissiveIntensity: 2.6,
+    roughness: 0.16,
   });
 
   const brassMat = permMat('#f7cb6b', {
@@ -367,15 +419,6 @@ export function createArenaWorld(mount: HTMLElement) {
   });
   const medkitGlow = permMat('#7effbf', { emissive: '#1ee682', emissiveIntensity: 2.2 });
   const ammoGlow = permMat('#7ce2ff', { emissive: '#22a8ff', emissiveIntensity: 2.2 });
-
-  function applyAgentSkin(skinId: AgentSkinId): void {
-    const skin = AGENT_SKINS[skinId] ?? AGENT_SKINS.cyber_emerald;
-    gloveSuit.color.set(skin.suitColor);
-    gloveArmor.color.set(skin.armorColor);
-    gloveTrim.color.set(skin.trimColor);
-    gloveGlow.color.set(skin.glowColor);
-    gloveGlow.emissive.set(skin.glowColor);
-  }
 
   function addPermMesh(
     geometry: THREE.BufferGeometry,
@@ -585,7 +628,7 @@ export function createArenaWorld(mount: HTMLElement) {
   loadMap('sector07');
 
   // =========================================================================
-  // Remade First-Person Tactical Cybernetic Gauntlets + 7 Sculpted 3D Weapons
+  // First-Person Tactical Cybernetic Gauntlets + 7 Sculpted 3D Weapons
   // =========================================================================
   const weaponRig = new THREE.Group();
   weaponRig.position.set(0.36, -0.38, -0.76);
@@ -593,7 +636,6 @@ export function createArenaWorld(mount: HTMLElement) {
   camera.add(weaponRig);
 
   const handsGroup = new THREE.Group();
-  // Right Cybernetic Forearm + Armored Gauntlet + Knuckle Trim
   const rightSleeve = permRBox(0.125, 0.12, 0.52, 0.036, gloveSuit, 0.06, -0.25, 0.42, handsGroup);
   rightSleeve.rotation.set(0.26, -0.08, 0);
   const rightPlate = permRBox(0.135, 0.055, 0.34, 0.018, gloveArmor, 0.05, -0.2, 0.32, handsGroup);
@@ -603,12 +645,10 @@ export function createArenaWorld(mount: HTMLElement) {
   permRBox(0.138, 0.132, 0.15, 0.03, gloveArmor, 0.02, -0.18, 0.14, handsGroup);
   permBox(0.12, 0.025, 0.05, gloveTrim, 0.02, -0.115, 0.11, handsGroup);
 
-  // Left Cybernetic Forearm + Glowing Tactical Holo-Watch + Grip Hand
   const leftSleeve = permRBox(0.118, 0.115, 0.56, 0.036, gloveSuit, -0.18, -0.21, -0.12, handsGroup);
   leftSleeve.rotation.set(0.18, 0.34, 0.12);
   const leftPlate = permRBox(0.126, 0.05, 0.34, 0.018, gloveArmor, -0.14, -0.16, -0.18, handsGroup);
   leftPlate.rotation.set(0.18, 0.34, 0.12);
-  // Left-Wrist Tactical Holo Chronometer
   const holoWatchBase = permCyl(0.036, 0.036, 0.022, 12, gunChassis, -0.09, -0.11, -0.28, handsGroup);
   holoWatchBase.rotation.z = 0.25;
   const holoWatchDial = permCyl(0.028, 0.028, 0.026, 12, gloveGlow, -0.09, -0.105, -0.28, handsGroup);
@@ -628,7 +668,6 @@ export function createArenaWorld(mount: HTMLElement) {
   const reticleMat = new THREE.MeshBasicMaterial({ color: '#ffea75' });
   permanentMaterials.push(reticleMat);
 
-  // Shared Open-Window Holo Optic (Centered strictly at y = +0.242 for 100% unobstructed ADS!)
   function buildOpenReflexOptic(parent: THREE.Group, zPos: number, glowMat = accentGlow): void {
     permBox(0.165, 0.018, 0.14, gunChassis, 0, 0.154, zPos, parent);
     permBox(0.011, 0.168, 0.11, gunChassis, -0.088, 0.242, zPos, parent);
@@ -639,11 +678,10 @@ export function createArenaWorld(mount: HTMLElement) {
     hipSightDots.push(dot);
   }
 
-  // 1. AEGIS-IX Assault Rifle (Fluted Barrel + Reciprocating Bolt + Angled Foregrip)
+  // 1. AEGIS-IX Assault Rifle
   const rifleGroup = new THREE.Group();
   permRBox(0.178, 0.178, 0.78, 0.03, gunChassis, 0, -0.01, 0, rifleGroup);
   permRBox(0.15, 0.062, 0.62, 0.018, gunAlloy, 0, 0.108, -0.08, rifleGroup);
-  // Picatinny top rail ribs
   for (let r = 0; r < 6; r++) {
     permBox(0.11, 0.014, 0.024, brushedTrim, 0, 0.142, -0.18 - r * 0.06, rifleGroup);
   }
@@ -651,7 +689,6 @@ export function createArenaWorld(mount: HTMLElement) {
   rifleBarrel.rotation.x = Math.PI / 2;
   permRBox(0.138, 0.132, 0.38, 0.022, gunChassis, 0, 0.01, -0.52, rifleGroup);
   permBox(0.144, 0.018, 0.3, accentGlow, 0, 0.02, -0.52, rifleGroup);
-  // Angled Foregrip
   const foregrip = permRBox(0.065, 0.11, 0.12, 0.015, gunGripMat, 0, -0.09, -0.46, rifleGroup);
   foregrip.rotation.x = 0.35;
   const rifleBrake = permCyl(0.042, 0.038, 0.12, 10, gunAlloy, 0, 0.02, -0.94, rifleGroup);
@@ -664,26 +701,23 @@ export function createArenaWorld(mount: HTMLElement) {
   ammoBars.push(permBox(0.02, 0.036, 0.24, ammoBarMat, -0.095, 0.04, 0.04, rifleGroup));
   weaponRig.add(rifleGroup);
 
-  // 2. SPECTRE-MP9 Tactical SMG (Carbon Suppressor + Twin Drum Mag + Laser Module)
+  // 2. SPECTRE-MP9 Tactical SMG
   const smgGroup = new THREE.Group();
   smgGroup.visible = false;
   permRBox(0.165, 0.168, 0.56, 0.03, gunChassis, 0, -0.01, 0.06, smgGroup);
   permRBox(0.14, 0.055, 0.48, 0.016, gunAlloy, 0, 0.098, 0.02, smgGroup);
-  // Cylindrical Matte Suppressor with Heat Rings
   const suppressor = permCyl(0.044, 0.044, 0.42, 14, darkMetal, 0, 0.018, -0.44, smgGroup);
   suppressor.rotation.x = Math.PI / 2;
   for (const rz of [-0.32, -0.44, -0.56]) {
     const ring = permCyl(0.047, 0.047, 0.018, 14, smgVioletGlow, 0, 0.018, rz, smgGroup);
     ring.rotation.x = Math.PI / 2;
   }
-  // Twin-Drum 42-Round Magazine
   for (const side of [-1, 1]) {
     const drum = permCyl(0.082, 0.082, 0.11, 14, gunAlloy, side * 0.072, -0.17, -0.04, smgGroup);
     drum.rotation.x = Math.PI / 2;
     const cap = permCyl(0.045, 0.045, 0.116, 10, smgVioletGlow, side * 0.072, -0.17, -0.04, smgGroup);
     cap.rotation.x = Math.PI / 2;
   }
-  // Side Tactical Laser Box
   permRBox(0.045, 0.05, 0.14, 0.01, brushedTrim, 0.1, 0.02, -0.16, smgGroup);
   permBox(0.018, 0.018, 0.02, smgVioletGlow, 0.1, 0.02, -0.235, smgGroup);
   permRBox(0.084, 0.23, 0.11, 0.02, gunGripMat, 0, -0.19, 0.2, smgGroup).rotation.x = -0.24;
@@ -692,7 +726,7 @@ export function createArenaWorld(mount: HTMLElement) {
   ammoBars.push(permBox(0.02, 0.034, 0.2, ammoBarMat, -0.09, 0.02, 0.1, smgGroup));
   weaponRig.add(smgGroup);
 
-  // 3. HYDRA-12 Thermobaric Shotgun (Twin Barrels + Sliding Pump + Glowing Shell Saddle)
+  // 3. HYDRA-12 Thermobaric Shotgun
   const shotgunGroup = new THREE.Group();
   shotgunGroup.visible = false;
   permRBox(0.22, 0.2, 0.72, 0.036, gunChassis, 0, -0.02, 0.04, shotgunGroup);
@@ -722,7 +756,7 @@ export function createArenaWorld(mount: HTMLElement) {
   ammoBars.push(permBox(0.02, 0.038, 0.22, ammoBarMat, -0.115, 0.06, 0.06, shotgunGroup));
   weaponRig.add(shotgunGroup);
 
-  // 4. VORTEX-SR Rail Marksman Rifle (Electromagnetic Coils + Bipod + 2.2x Scope)
+  // 4. VORTEX-SR Rail Marksman Rifle
   const dmrGroup = new THREE.Group();
   dmrGroup.visible = false;
   permRBox(0.175, 0.18, 0.86, 0.03, gunChassis, 0, -0.02, 0.02, dmrGroup);
@@ -730,7 +764,6 @@ export function createArenaWorld(mount: HTMLElement) {
   dmrBarrel.rotation.x = Math.PI / 2;
   permRBox(0.138, 0.12, 0.58, 0.02, gunAlloy, 0, 0.02, -0.54, dmrGroup);
   permBox(0.148, 0.028, 0.5, accentGlow, 0, 0.02, -0.54, dmrGroup);
-  // 4 Electromagnetic Rail Accelerator Rings
   for (const cz of [-0.42, -0.58, -0.74, -0.9]) {
     const coil = permCyl(0.052, 0.052, 0.024, 12, accentGlow, 0, 0.02, cz, dmrGroup);
     coil.rotation.x = Math.PI / 2;
@@ -742,16 +775,14 @@ export function createArenaWorld(mount: HTMLElement) {
   ammoBars.push(permBox(0.02, 0.036, 0.24, ammoBarMat, -0.092, 0.04, 0.05, dmrGroup));
   weaponRig.add(dmrGroup);
 
-  // 5. JUDGE-500 Heavy .500 Magnum Revolver (Chrome Bull-Barrel + Revolving 6-Shot Cylinder!)
+  // 5. JUDGE-500 Heavy .500 Magnum Revolver
   const revolverGroup = new THREE.Group();
   revolverGroup.visible = false;
   permRBox(0.13, 0.16, 0.36, 0.026, gunChassis, 0, -0.01, 0.08, revolverGroup);
-  // Heavy Chrome Bull Barrel + Gold Vent Rib + Full Underlug
   permRBox(0.092, 0.125, 0.56, 0.02, gunChrome, 0, 0.035, -0.34, revolverGroup);
   permBox(0.06, 0.022, 0.52, gunGold, 0, 0.105, -0.34, revolverGroup);
   const revMuzzle = permCyl(0.03, 0.03, 0.58, 12, darkMetal, 0, 0.05, -0.35, revolverGroup);
   revMuzzle.rotation.x = Math.PI / 2;
-  // Revolving 6-Chamber Fluted Cylinder!
   const revolverCylinder = new THREE.Group();
   revolverCylinder.position.set(0, 0.028, 0.01);
   const mainCyl = permCyl(0.082, 0.082, 0.16, 14, gunChrome, 0, 0, 0, revolverCylinder);
@@ -778,17 +809,15 @@ export function createArenaWorld(mount: HTMLElement) {
   ammoBars.push(permBox(0.018, 0.032, 0.16, ammoBarMat, -0.072, 0.02, 0.1, revolverGroup));
   weaponRig.add(revolverGroup);
 
-  // 6. HELIOS-PLASMA Thermonuclear Caster (Split Magnetic Prongs + Floating Spinning Rings!)
+  // 6. HELIOS-PLASMA Thermonuclear Caster
   const plasmaGroup = new THREE.Group();
   plasmaGroup.visible = false;
   permRBox(0.2, 0.19, 0.64, 0.034, gunChassis, 0, -0.02, 0.06, plasmaGroup);
   permRBox(0.165, 0.068, 0.48, 0.02, gunAlloy, 0, 0.1, 0.02, plasmaGroup);
-  // Split Upper & Lower Magnetic Emitter Prongs
   for (const py of [0.075, -0.055]) {
     permRBox(0.13, 0.036, 0.52, 0.012, gunChrome, 0, py, -0.46, plasmaGroup);
     permBox(0.09, 0.014, 0.46, plasmaCyanGlow, 0, py + (py > 0 ? -0.022 : 0.022), -0.46, plasmaGroup);
   }
-  // Suspended Glowing Plasma Core + Dual Counter-Rotating Containment Rings!
   const plasmaCoreGroup = new THREE.Group();
   plasmaCoreGroup.position.set(0, 0.01, -0.42);
   addPermMesh(new THREE.SphereGeometry(0.052, 14, 12), plasmaCyanGlow, 0, 0, 0, plasmaCoreGroup);
@@ -815,7 +844,7 @@ export function createArenaWorld(mount: HTMLElement) {
   ammoBars.push(permBox(0.02, 0.038, 0.24, ammoBarMat, -0.106, 0.03, 0.08, plasmaGroup));
   weaponRig.add(plasmaGroup);
 
-  // 7. VULCAN-X6 — 6-Barrel Rotary Lifesteal Minigun (Secret Passcode 123)
+  // 7. VULCAN-X6 — 6-Barrel Rotary Lifesteal Minigun
   const minigunGroup = new THREE.Group();
   minigunGroup.visible = false;
   permRBox(0.24, 0.22, 0.62, 0.04, gunChassis, 0, -0.03, 0.08, minigunGroup);
@@ -863,6 +892,354 @@ export function createArenaWorld(mount: HTMLElement) {
   ammoBars.push(permBox(0.022, 0.04, 0.26, ammoBarMat, -0.128, 0.04, 0.08, minigunGroup));
   weaponRig.add(minigunGroup);
 
+  // =========================================================================
+  // Ultra-Detailed Full-Body 3D Player Character Avatar (Multi-Perspective!)
+  // =========================================================================
+  // Local Axes: -Z = Forward, +X = Right, -X = Left, +Y = Up (matches camera yaw!)
+  const playerAvatarGroup = new THREE.Group();
+  playerAvatarGroup.visible = false;
+  scene.add(playerAvatarGroup);
+
+  // Lobby Hero Holographic Pedestal Ring (visible in Lobby Showcase)
+  const heroStageGroup = new THREE.Group();
+  heroStageGroup.visible = false;
+  const stageOuterRing = addPermMesh(
+    new THREE.RingGeometry(0.95, 1.12, 36),
+    gloveGlow,
+    0,
+    0.02,
+    0,
+    heroStageGroup,
+  );
+  stageOuterRing.rotation.x = -Math.PI / 2;
+  const stageInnerDisc = permCyl(0.88, 0.92, 0.03, 28, darkMetal, 0, 0.015, 0, heroStageGroup);
+  stageInnerDisc.receiveShadow = true;
+  playerAvatarGroup.add(heroStageGroup);
+
+  // Dynamic Hero Rim Fill Light so character armor shines gorgeously in 3rd-person
+  const playerHeroLight = new THREE.PointLight(initSkin.glowColor, 1.35, 6.5);
+  playerHeroLight.position.set(0, 2.25, -0.8);
+  playerAvatarGroup.add(playerHeroLight);
+
+  // Pelvis & Tactical Utility Belt
+  const avatarBodyRoot = new THREE.Group();
+  playerAvatarGroup.add(avatarBodyRoot);
+
+  permRBox(0.44, 0.2, 0.28, 0.05, gloveSuit, 0, 0.92, 0, avatarBodyRoot, true);
+  permRBox(0.47, 0.08, 0.31, 0.025, gloveArmor, 0, 0.98, 0, avatarBodyRoot, true);
+  permBox(0.12, 0.09, 0.04, gloveTrim, 0, 0.98, -0.16, avatarBodyRoot);
+  permBox(0.07, 0.04, 0.05, gloveGlow, 0, 0.98, -0.17, avatarBodyRoot);
+  // Hip Tactical Pouches & Combat Blade Sheath
+  permRBox(0.08, 0.16, 0.14, 0.02, gunChassis, 0.26, 0.9, 0.02, avatarBodyRoot);
+  permRBox(0.08, 0.14, 0.12, 0.02, medkitGlow, -0.26, 0.92, 0.04, avatarBodyRoot);
+  const hipSheath = permBox(0.035, 0.06, 0.46, gloveTrim, -0.25, 0.88, 0.14, avatarBodyRoot);
+  hipSheath.rotation.x = -0.45;
+
+  // Articulated Two-Joint Legs (Hip Pivot + Knee Pivot!)
+  const avatarLegPivots: { hip: THREE.Group; knee: THREE.Group }[] = [];
+  for (const side of [-1, 1]) {
+    const hip = new THREE.Group();
+    hip.position.set(side * 0.155, 0.88, 0);
+    avatarBodyRoot.add(hip);
+
+    permRBox(0.185, 0.42, 0.21, 0.05, gloveSuit, 0, -0.2, 0, hip, true);
+    permRBox(0.195, 0.3, 0.12, 0.035, gloveArmor, 0, -0.19, -0.06, hip, true);
+    permBox(0.03, 0.24, 0.22, gloveTrim, side * 0.092, -0.19, 0, hip);
+
+    const knee = new THREE.Group();
+    knee.position.set(0, -0.41, 0);
+    hip.add(knee);
+
+    permRBox(0.195, 0.15, 0.12, 0.04, gloveArmor, 0, 0.01, -0.09, knee, true);
+    permBox(0.09, 0.035, 0.04, gloveGlow, 0, 0.01, -0.15, knee);
+    permRBox(0.165, 0.4, 0.19, 0.04, gloveArmor, 0, -0.21, 0.01, knee, true);
+    permBox(0.055, 0.2, 0.03, gloveGlow, 0, -0.2, 0.1, knee);
+    // Multi-plate Combat Boot
+    permRBox(0.19, 0.13, 0.32, 0.04, gloveSuit, 0, -0.41, -0.04, knee, true);
+    permRBox(0.196, 0.06, 0.34, 0.02, gloveTrim, 0, -0.45, -0.04, knee, true);
+
+    avatarLegPivots.push({ hip, knee });
+  }
+
+  // Articulated Upper Spine & Sculpted V-Taper Chest + Jetpack
+  const avatarSpine = new THREE.Group();
+  avatarSpine.position.set(0, 1.02, 0);
+  avatarBodyRoot.add(avatarSpine);
+
+  permRBox(0.41, 0.26, 0.25, 0.05, gloveSuit, 0, 0.13, 0, avatarSpine, true);
+  permRBox(0.52, 0.38, 0.31, 0.07, gloveArmor, 0, 0.41, 0, avatarSpine, true);
+  // Sculpted Pectoral Armor Plates & Front Hex Arc-Reactor (gorgeous in Front Hero cam!)
+  const pecL = permRBox(0.22, 0.24, 0.08, 0.03, gloveArmor, -0.13, 0.43, -0.15, avatarSpine, true);
+  pecL.rotation.y = 0.12;
+  const pecR = permRBox(0.22, 0.24, 0.08, 0.03, gloveArmor, 0.13, 0.43, -0.15, avatarSpine, true);
+  pecR.rotation.y = -0.12;
+  const chestCoreRing = addPermMesh(
+    new THREE.TorusGeometry(0.072, 0.016, 8, 18),
+    gloveTrim,
+    0,
+    0.44,
+    -0.19,
+    avatarSpine,
+  );
+  const chestCoreLens = permCyl(0.06, 0.06, 0.03, 12, gloveGlow, 0, 0.44, -0.19, avatarSpine);
+  chestCoreLens.rotation.x = Math.PI / 2;
+  void chestCoreRing;
+
+  // Back Exoskeleton Spine + Dual Vector Jetpack Thrusters
+  permRBox(0.34, 0.4, 0.16, 0.045, gloveSuit, 0, 0.39, 0.19, avatarSpine, true);
+  for (let v = 0; v < 5; v++) {
+    permBox(0.08, 0.028, 0.04, gloveGlow, 0, 0.21 + v * 0.075, 0.275, avatarSpine);
+  }
+  const avatarPlumes: THREE.Mesh[] = [];
+  for (const side of [-1, 1]) {
+    const pod = permRBox(0.11, 0.34, 0.14, 0.035, gloveArmor, side * 0.14, 0.4, 0.22, avatarSpine, true);
+    pod.rotation.z = side * -0.08;
+    const nozzle = permCyl(0.04, 0.052, 0.09, 10, gunChrome, side * 0.15, 0.2, 0.23, avatarSpine);
+    nozzle.rotation.x = 0.22;
+    const plume = permCyl(0.036, 0.006, 0.28, 10, gloveGlow, side * 0.15, 0.06, 0.26, avatarSpine);
+    plume.rotation.x = 0.22;
+    avatarPlumes.push(plume);
+  }
+
+  // Articulated Neck & Sculpted Spec-Ops Cyber Helmet
+  const avatarHead = new THREE.Group();
+  avatarHead.position.set(0, 0.64, 0);
+  avatarSpine.add(avatarHead);
+
+  permCyl(0.085, 0.105, 0.14, 10, gloveSuit, 0, 0.05, 0, avatarHead);
+  permRBox(0.34, 0.35, 0.37, 0.09, gloveArmor, 0, 0.23, -0.01, avatarHead, true);
+  const avatarBrow = permBox(0.35, 0.055, 0.14, gloveTrim, 0, 0.31, -0.15, avatarHead);
+  avatarBrow.rotation.x = -0.2;
+  // Panoramic Glowing Cyber Visor + Chin Guard
+  permRBox(0.31, 0.11, 0.09, 0.03, gloveGlow, 0, 0.23, -0.175, avatarHead);
+  permRBox(0.24, 0.09, 0.14, 0.03, gloveSuit, 0, 0.12, -0.14, avatarHead);
+  for (const side of [-1, 1]) {
+    const ear = permCyl(0.055, 0.055, 0.045, 10, gloveTrim, side * 0.185, 0.23, 0, avatarHead);
+    ear.rotation.z = Math.PI / 2;
+  }
+
+  // Skin-Exclusive 3D Signature Ornaments (Antennas / Vampire Wings / Gold Halo / Aurora Fins!)
+  const skinOrnaments: Record<AgentSkinId, THREE.Object3D[]> = {
+    cyber_emerald: [],
+    crimson_vampire: [],
+    royal_aurum: [],
+    arctic_phantom: [],
+  };
+  for (const side of [-1, 1]) {
+    // 1. Cyber Emerald: Swept Valkyrie Comms Antennas + Aero Jetpack Winglets
+    const ant = permBox(0.026, 0.24, 0.07, gloveGlow, side * 0.15, 0.42, 0.06, avatarHead);
+    ant.rotation.set(-0.42, 0, side * -0.22);
+    const aeroFin = permBox(0.028, 0.42, 0.28, gloveArmor, side * 0.25, 0.46, 0.3, avatarSpine);
+    aeroFin.rotation.set(0.28, side * 0.25, side * -0.32);
+    const aeroEdge = permBox(0.032, 0.38, 0.05, gloveGlow, side * 0.26, 0.46, 0.42, avatarSpine);
+    aeroEdge.rotation.copy(aeroFin.rotation);
+    skinOrnaments.cyber_emerald.push(ant, aeroFin, aeroEdge);
+
+    // 2. Crimson Vampire: Demon-Lord Curved Horns + Swept Bat-Wing Thruster Mantle
+    const horn = permCyl(0.008, 0.038, 0.24, 8, gloveGlow, side * 0.13, 0.43, -0.06, avatarHead);
+    horn.rotation.set(0.32, 0, side * -0.35);
+    const vampWing = permBox(0.03, 0.56, 0.34, gloveArmor, side * 0.32, 0.44, 0.28, avatarSpine);
+    vampWing.rotation.set(0.2, side * 0.38, side * -0.52);
+    const vampVein = permBox(0.035, 0.52, 0.06, gloveGlow, side * 0.33, 0.44, 0.41, avatarSpine);
+    vampVein.rotation.copy(vampWing.rotation);
+    skinOrnaments.crimson_vampire.push(horn, vampWing, vampVein);
+
+    // 3. Royal Aurum: Seraphim Solar Wing Plates
+    const goldWing = permBox(0.032, 0.6, 0.22, gloveTrim, side * 0.3, 0.5, 0.28, avatarSpine);
+    goldWing.rotation.set(0.15, side * 0.28, side * -0.44);
+    const goldFeather = permBox(0.026, 0.48, 0.09, gloveGlow, side * 0.38, 0.38, 0.32, avatarSpine);
+    goldFeather.rotation.set(0.22, side * 0.32, side * -0.68);
+    skinOrnaments.royal_aurum.push(goldWing, goldFeather);
+
+    // 4. Arctic Phantom: Aurora Recon Stabilizer Ribbons
+    const cryoRibbon = permBox(0.022, 0.64, 0.16, gloveGlow, side * 0.2, 0.22, 0.31, avatarSpine);
+    cryoRibbon.rotation.set(0.24, side * 0.15, side * -0.18);
+    skinOrnaments.arctic_phantom.push(cryoRibbon);
+  }
+  const aurumHalo = addPermMesh(
+    new THREE.TorusGeometry(0.21, 0.016, 8, 28),
+    gloveGlow,
+    0,
+    0.46,
+    0.08,
+    avatarHead,
+  );
+  aurumHalo.rotation.x = 0.35;
+  skinOrnaments.royal_aurum.push(aurumHalo);
+  const arcticCrest = permBox(0.04, 0.14, 0.36, gloveGlow, 0, 0.41, 0.02, avatarHead);
+  skinOrnaments.arctic_phantom.push(arcticCrest);
+
+  // Articulated Arms & 3rd-Person 7-Weapon Mount
+  for (const side of [-1, 1]) {
+    permRBox(0.21, 0.19, 0.25, 0.05, gloveArmor, side * 0.35, 0.53, 0, avatarSpine, true);
+    permBox(0.035, 0.13, 0.19, gloveGlow, side * 0.455, 0.53, 0, avatarSpine);
+  }
+
+  const avatarRightArm = new THREE.Group();
+  avatarRightArm.position.set(0.35, 0.48, 0);
+  avatarSpine.add(avatarRightArm);
+  permRBox(0.135, 0.3, 0.15, 0.04, gloveSuit, 0, -0.14, 0, avatarRightArm, true);
+  const avatarRightForearm = permRBox(
+    0.14,
+    0.3,
+    0.16,
+    0.04,
+    gloveArmor,
+    -0.04,
+    -0.32,
+    -0.14,
+    avatarRightArm,
+    true,
+  );
+  avatarRightForearm.rotation.x = 1.15;
+
+  const avatarLeftArm = new THREE.Group();
+  avatarLeftArm.position.set(-0.35, 0.48, 0);
+  avatarSpine.add(avatarLeftArm);
+  permRBox(0.13, 0.3, 0.15, 0.04, gloveSuit, 0, -0.14, 0, avatarLeftArm, true);
+  const avatarLeftForearm = permRBox(
+    0.135,
+    0.32,
+    0.15,
+    0.04,
+    gloveArmor,
+    0.14,
+    -0.28,
+    -0.22,
+    avatarLeftArm,
+    true,
+  );
+  avatarLeftForearm.rotation.set(1.22, -0.48, 0);
+
+  // 3rd-Person 7-Weapon Mount (Aligned with Right Hand & Chest Aim Line, -Z Forward!)
+  const tpWeaponMount = new THREE.Group();
+  tpWeaponMount.position.set(0.2, 0.34, -0.36);
+  avatarSpine.add(tpWeaponMount);
+
+  function buildCompact3pWeapons(mountParent: THREE.Group) {
+    const groups = {} as Record<WeaponId, THREE.Group>;
+
+    // 1. Rifle
+    const gRifle = new THREE.Group();
+    permRBox(0.09, 0.12, 0.58, 0.02, gunChassis, 0, 0, 0, gRifle, true);
+    const rb = permCyl(0.02, 0.022, 0.44, 10, gunChrome, 0, 0.02, -0.44, gRifle);
+    rb.rotation.x = Math.PI / 2;
+    permBox(0.096, 0.02, 0.28, accentGlow, 0, 0.02, -0.24, gRifle);
+    permRBox(0.06, 0.2, 0.1, 0.015, gunAlloy, 0, -0.14, -0.06, gRifle).rotation.x = 0.22;
+    mountParent.add(gRifle);
+    groups.rifle = gRifle;
+
+    // 2. SMG
+    const gSmg = new THREE.Group();
+    gSmg.visible = false;
+    permRBox(0.088, 0.11, 0.42, 0.02, gunChassis, 0, 0, 0.04, gSmg, true);
+    const sup = permCyl(0.032, 0.032, 0.34, 12, darkMetal, 0, 0.015, -0.32, gSmg);
+    sup.rotation.x = Math.PI / 2;
+    const sRing = permCyl(0.035, 0.035, 0.03, 12, smgVioletGlow, 0, 0.015, -0.36, gSmg);
+    sRing.rotation.x = Math.PI / 2;
+    for (const s of [-1, 1]) {
+      const dr = permCyl(0.06, 0.06, 0.09, 12, smgVioletGlow, s * 0.055, -0.11, -0.02, gSmg);
+      dr.rotation.x = Math.PI / 2;
+    }
+    mountParent.add(gSmg);
+    groups.smg = gSmg;
+
+    // 3. Shotgun
+    const gShot = new THREE.Group();
+    gShot.visible = false;
+    permRBox(0.11, 0.13, 0.54, 0.025, gunChassis, 0, 0, 0.02, gShot, true);
+    for (const sx of [-0.028, 0.028]) {
+      const sb = permCyl(0.024, 0.026, 0.56, 10, gunChrome, sx, 0.03, -0.38, gShot);
+      sb.rotation.x = Math.PI / 2;
+    }
+    permRBox(0.12, 0.08, 0.22, 0.02, shotgunAmberGlow, 0, -0.04, -0.28, gShot);
+    mountParent.add(gShot);
+    groups.shotgun = gShot;
+
+    // 4. DMR Sniper
+    const gDmr = new THREE.Group();
+    gDmr.visible = false;
+    permRBox(0.09, 0.12, 0.64, 0.02, gunChassis, 0, 0, 0.04, gDmr, true);
+    const db = permCyl(0.02, 0.025, 0.78, 10, gunChrome, 0, 0.02, -0.56, gDmr);
+    db.rotation.x = Math.PI / 2;
+    permBox(0.1, 0.024, 0.42, dmrIceGlow, 0, 0.02, -0.38, gDmr);
+    const sc = permCyl(0.034, 0.032, 0.32, 12, gunAlloy, 0, 0.12, -0.02, gDmr);
+    sc.rotation.x = Math.PI / 2;
+    mountParent.add(gDmr);
+    groups.dmr = gDmr;
+
+    // 5. Revolver
+    const gRev = new THREE.Group();
+    gRev.visible = false;
+    permRBox(0.075, 0.11, 0.26, 0.02, gunChassis, 0, 0, 0.06, gRev, true);
+    permRBox(0.065, 0.09, 0.42, 0.015, gunChrome, 0, 0.025, -0.24, gRev, true);
+    permBox(0.045, 0.018, 0.38, gunGold, 0, 0.075, -0.24, gRev);
+    const rc = permCyl(0.056, 0.056, 0.12, 12, gunGold, 0, 0.02, 0.02, gRev);
+    rc.rotation.x = Math.PI / 2;
+    mountParent.add(gRev);
+    groups.revolver = gRev;
+
+    // 6. Plasma Caster
+    const gPlasma = new THREE.Group();
+    gPlasma.visible = false;
+    permRBox(0.115, 0.13, 0.48, 0.025, gunChassis, 0, 0, 0.04, gPlasma, true);
+    for (const py of [0.05, -0.04]) {
+      permRBox(0.09, 0.026, 0.4, 0.01, gunChrome, 0, py, -0.34, gPlasma);
+    }
+    addPermMesh(new THREE.SphereGeometry(0.042, 12, 10), plasmaCyanGlow, 0, 0.005, -0.32, gPlasma);
+    mountParent.add(gPlasma);
+    groups.plasma = gPlasma;
+
+    // 7. VULCAN-X6 6-Barrel Rotary Minigun (Player Exclusive!)
+    const gMini = new THREE.Group();
+    gMini.visible = false;
+    permRBox(0.16, 0.16, 0.46, 0.03, gunChassis, 0, -0.02, 0.06, gMini, true);
+    const mDrum = permCyl(0.088, 0.088, 0.28, 14, gunAlloy, 0, -0.01, -0.1, gMini);
+    mDrum.rotation.x = Math.PI / 2;
+    const tpBarrels = new THREE.Group();
+    tpBarrels.position.set(0, 0, -0.44);
+    for (let b = 0; b < 6; b++) {
+      const a = (b / 6) * Math.PI * 2;
+      const brl = permCyl(
+        0.013,
+        0.014,
+        0.64,
+        8,
+        gunChrome,
+        Math.cos(a) * 0.046,
+        Math.sin(a) * 0.046,
+        0,
+        tpBarrels,
+      );
+      brl.rotation.x = Math.PI / 2;
+    }
+    const clampRing = permCyl(0.072, 0.072, 0.038, 14, vampireGlow, 0, 0, -0.24, tpBarrels);
+    clampRing.rotation.x = Math.PI / 2;
+    gMini.add(tpBarrels);
+    mountParent.add(gMini);
+    groups.minigun = gMini;
+
+    return { groups, tpBarrels };
+  }
+
+  const { groups: tpWeaponGroups, tpBarrels: tpMinigunBarrels } =
+    buildCompact3pWeapons(tpWeaponMount);
+
+  function applyAgentSkin(skinId: AgentSkinId): void {
+    const skin = AGENT_SKINS[skinId] ?? AGENT_SKINS.cyber_emerald;
+    gloveSuit.color.set(skin.suitColor);
+    gloveArmor.color.set(skin.armorColor);
+    gloveTrim.color.set(skin.trimColor);
+    gloveGlow.color.set(skin.glowColor);
+    gloveGlow.emissive.set(skin.glowColor);
+    playerHeroLight.color.set(skin.glowColor);
+    for (const [id, list] of Object.entries(skinOrnaments) as [AgentSkinId, THREE.Object3D[]][]) {
+      const show = id === skin.id;
+      for (const obj of list) obj.visible = show;
+    }
+  }
+  applyAgentSkin('cyber_emerald');
+
   let minigunSpinVel = 0;
   let boltKick = 0;
   let pumpAnim = 0;
@@ -879,10 +1256,14 @@ export function createArenaWorld(mount: HTMLElement) {
     }
   }
 
-  // Enhanced Multi-Ray Muzzle Starburst + Muzzle Shock Ring
+  // Enhanced Multi-Ray Muzzle Starburst (1st-Person & 3rd-Person!)
   const muzzle = new THREE.PointLight('#ffd584', 0, 11.5);
   muzzle.position.set(0, 0.02, -1.04);
   weaponRig.add(muzzle);
+
+  const tpMuzzleLight = new THREE.PointLight('#ffd584', 0, 9.5);
+  tpMuzzleLight.position.set(0, 0.02, -0.82);
+  tpWeaponMount.add(tpMuzzleLight);
 
   const flashMat = new THREE.MeshBasicMaterial({
     color: '#ffe89e',
@@ -892,29 +1273,49 @@ export function createArenaWorld(mount: HTMLElement) {
     depthWrite: false,
   });
   permanentMaterials.push(flashMat);
-  const muzzleFlash = new THREE.Group();
-  muzzleFlash.position.set(0, 0.01, -1.02);
-  permBox(0.3, 0.05, 0.01, flashMat, 0, 0, 0, muzzleFlash);
-  permBox(0.05, 0.3, 0.01, flashMat, 0, 0, 0, muzzleFlash);
-  const diagFlash = permBox(0.22, 0.04, 0.01, flashMat, 0, 0, 0, muzzleFlash);
-  diagFlash.rotation.z = Math.PI / 4;
-  permBox(0.048, 0.048, 0.26, flashMat, 0, 0, -0.09, muzzleFlash);
-  addPermMesh(new THREE.RingGeometry(0.06, 0.11, 16), flashMat, 0, 0, -0.02, muzzleFlash);
-  weaponRig.add(muzzleFlash);
+
+  function buildMuzzleStarburst(parent: THREE.Object3D, zOffset: number): THREE.Group {
+    const g = new THREE.Group();
+    g.position.set(0, 0.015, zOffset);
+    permBox(0.3, 0.05, 0.01, flashMat, 0, 0, 0, g);
+    permBox(0.05, 0.3, 0.01, flashMat, 0, 0, 0, g);
+    const diag = permBox(0.22, 0.04, 0.01, flashMat, 0, 0, 0, g);
+    diag.rotation.z = Math.PI / 4;
+    permBox(0.048, 0.048, 0.26, flashMat, 0, 0, -0.09, g);
+    addPermMesh(new THREE.RingGeometry(0.06, 0.11, 16), flashMat, 0, 0, -0.02, g);
+    parent.add(g);
+    return g;
+  }
+
+  const muzzleFlash = buildMuzzleStarburst(weaponRig, -1.02);
+  const tpMuzzleFlash = buildMuzzleStarburst(tpWeaponMount, -0.82);
   let flashTimer = 0;
 
   function triggerMuzzleFlash(colorHex: string, isAds = false): void {
     flashMat.color.set(colorHex);
-    flashMat.opacity = isAds ? 0.28 : 0.92;
+    flashMat.opacity = isAds ? 0.32 : 0.92;
     muzzle.color.set(colorHex);
     muzzle.intensity = isAds ? 4.5 : 9.0;
-    muzzleFlash.rotation.z = Math.random() * Math.PI;
-    const scale = isAds ? 0.34 : 0.84 + Math.random() * 0.42;
+    tpMuzzleLight.color.set(colorHex);
+    tpMuzzleLight.intensity = 7.5;
+    const rot = Math.random() * Math.PI;
+    muzzleFlash.rotation.z = rot;
+    tpMuzzleFlash.rotation.z = rot;
+    const scale = isAds ? 0.36 : 0.84 + Math.random() * 0.42;
     muzzleFlash.scale.setScalar(scale);
-    flashTimer = isAds ? 0.035 : 0.054;
+    tpMuzzleFlash.scale.setScalar(0.75 + Math.random() * 0.35);
+    flashTimer = isAds ? 0.038 : 0.056;
   }
 
+  function getThirdPersonMuzzleWorldPos(out: THREE.Vector3): THREE.Vector3 {
+    out.set(0, 0.02, -0.82);
+    return tpWeaponMount.localToWorld(out);
+  }
+
+  let activeWeaponId: WeaponId = 'rifle';
+
   function setActiveWeaponModel(weapon: WeaponId): void {
+    activeWeaponId = weapon;
     rifleGroup.visible = weapon === 'rifle';
     smgGroup.visible = weapon === 'smg';
     shotgunGroup.visible = weapon === 'shotgun';
@@ -922,14 +1323,148 @@ export function createArenaWorld(mount: HTMLElement) {
     revolverGroup.visible = weapon === 'revolver';
     plasmaGroup.visible = weapon === 'plasma';
     minigunGroup.visible = weapon === 'minigun';
+    for (const [id, grp] of Object.entries(tpWeaponGroups) as [WeaponId, THREE.Group][]) {
+      grp.visible = id === weapon;
+    }
   }
 
-  function syncAdsVisuals(isAds: boolean, weapon: WeaponId, inPlay: boolean): void {
+  function syncAdsVisuals(
+    isAds: boolean,
+    weapon: WeaponId,
+    inPlay: boolean,
+    cameraMode: CameraPerspective = 'fps',
+  ): void {
     for (let i = 0; i < hipSightDots.length; i++) {
       hipSightDots[i].visible = !isAds;
     }
     if (!inPlay) return;
-    weaponRig.visible = !(isAds && weapon === 'dmr');
+    if (cameraMode !== 'fps') {
+      weaponRig.visible = false;
+      playerAvatarGroup.visible = !(isAds && weapon === 'dmr');
+    } else {
+      playerAvatarGroup.visible = false;
+      weaponRig.visible = !(isAds && weapon === 'dmr');
+    }
+  }
+
+  function updatePlayerAvatar(pose: PlayerAvatarPoseInput): void {
+    const isThirdPerson = pose.inLobbyShowcase || pose.cameraMode !== 'fps';
+    if (!isThirdPerson) {
+      playerAvatarGroup.visible = false;
+      heroStageGroup.visible = false;
+      return;
+    }
+    if (!pose.inLobbyShowcase && pose.ads && activeWeaponId === 'dmr') {
+      playerAvatarGroup.visible = false;
+      return;
+    }
+
+    playerAvatarGroup.visible = true;
+    heroStageGroup.visible = pose.inLobbyShowcase;
+    if (pose.inLobbyShowcase) {
+      stageOuterRing.rotation.z = pose.elapsedSec * 0.55;
+    }
+
+    const crouchDrop = pose.crouching ? 0.38 : 0;
+    playerAvatarGroup.position.set(pose.x, pose.footY, pose.z);
+    playerAvatarGroup.rotation.y = pose.yaw;
+
+    avatarBodyRoot.position.y = THREE.MathUtils.lerp(
+      avatarBodyRoot.position.y,
+      -crouchDrop,
+      Math.min(1, pose.dt * 14),
+    );
+
+    const speedMag = Math.min(1, Math.hypot(pose.moveForward, pose.moveStrafe));
+    const cycleFreq = pose.sprinting ? 13.5 : 9.6;
+    const phase = pose.elapsedSec * cycleFreq;
+
+    // Two-Joint Articulated Leg Cycle (Run, Strafe, Crouch, Airborne!)
+    for (let idx = 0; idx < 2; idx++) {
+      const leg = avatarLegPivots[idx];
+      const legSign = idx === 0 ? 1 : -1;
+      let targetHipX = 0;
+      let targetHipZ = 0;
+      let targetKneeX = 0;
+
+      if (pose.airborne) {
+        targetHipX = idx === 0 ? 0.58 : -0.18;
+        targetKneeX = idx === 0 ? -0.95 : -0.35;
+      } else if (pose.crouching) {
+        const walkSwing = speedMag > 0.08 ? Math.sin(phase + (idx ? Math.PI : 0)) * 0.32 : 0;
+        targetHipX = 0.72 + walkSwing;
+        targetKneeX = -1.22;
+      } else if (speedMag > 0.06) {
+        const stride = Math.sin(phase + (idx ? Math.PI : 0));
+        const lift = Math.max(0, Math.cos(phase + (idx ? Math.PI : 0)));
+        targetHipX = stride * (pose.sprinting ? 0.68 : 0.48) * speedMag;
+        targetHipZ = pose.moveStrafe * 0.22 * legSign;
+        targetKneeX = -lift * (pose.sprinting ? 0.88 : 0.58) * speedMag;
+      } else {
+        targetHipZ = idx === 0 ? -0.04 : 0.04;
+        targetKneeX = -0.05;
+      }
+
+      leg.hip.rotation.x = THREE.MathUtils.lerp(
+        leg.hip.rotation.x,
+        targetHipX,
+        Math.min(1, pose.dt * 16),
+      );
+      leg.hip.rotation.z = THREE.MathUtils.lerp(
+        leg.hip.rotation.z,
+        targetHipZ,
+        Math.min(1, pose.dt * 14),
+      );
+      leg.knee.rotation.x = THREE.MathUtils.lerp(
+        leg.knee.rotation.x,
+        targetKneeX,
+        Math.min(1, pose.dt * 16),
+      );
+    }
+
+    // Spine Pitch, Sprint Forward Lean, Breath & Head Tracking
+    const breath = Math.sin(pose.elapsedSec * 2.4) * 0.018;
+    const sprintLean = pose.sprinting && speedMag > 0.2 ? -0.14 : 0;
+    const targetSpinePitch = THREE.MathUtils.clamp(
+      pose.pitch * 0.55 + sprintLean + breath + pose.recoil * 0.06,
+      -0.75,
+      0.75,
+    );
+    avatarSpine.rotation.x = THREE.MathUtils.lerp(
+      avatarSpine.rotation.x,
+      targetSpinePitch,
+      Math.min(1, pose.dt * 16),
+    );
+    avatarSpine.rotation.z = THREE.MathUtils.lerp(
+      avatarSpine.rotation.z,
+      -pose.moveStrafe * 0.08,
+      Math.min(1, pose.dt * 12),
+    );
+    avatarHead.rotation.x = THREE.MathUtils.lerp(
+      avatarHead.rotation.x,
+      THREE.MathUtils.clamp(pose.pitch * 0.38, -0.5, 0.5),
+      Math.min(1, pose.dt * 16),
+    );
+    avatarHead.rotation.y = pose.inLobbyShowcase ? Math.sin(pose.elapsedSec * 0.8) * 0.16 : 0;
+
+    // Thruster Plume Intensity (flares during Sprint or Jump!)
+    const plumeScale = pose.airborne
+      ? 1.55 + Math.sin(pose.elapsedSec * 38) * 0.25
+      : pose.sprinting && speedMag > 0.2
+        ? 1.25 + Math.sin(pose.elapsedSec * 32) * 0.2
+        : 0.42 + Math.sin(pose.elapsedSec * 8) * 0.08;
+    for (const pl of avatarPlumes) {
+      pl.scale.set(1, plumeScale, 1);
+    }
+
+    // 3rd-Person Weapon Recoil, Reload Tilt & [F] Flourish
+    tpWeaponMount.position.z =
+      -0.36 + pose.recoil * 0.075 + (pose.ads ? 0.04 : 0);
+    tpWeaponMount.position.y = 0.34 - (pose.reloading ? 0.09 : 0) + pose.inspectWave * 0.06;
+    tpWeaponMount.rotation.x = pose.reloading
+      ? -0.45
+      : pose.recoil * 0.08 + pose.inspectWave * 0.28;
+    tpWeaponMount.rotation.z = pose.reloading ? -0.52 : pose.inspectWave * 0.45;
   }
 
   function updateWeaponAmmoBar(current: number, max: number, infinite = false): void {
@@ -951,7 +1486,7 @@ export function createArenaWorld(mount: HTMLElement) {
   }
 
   // =========================================================================
-  // Remade Sculpted Combat Android Characters (Shared Geometry Blueprint!)
+  // Sculpted 6-Class Enemy Androids (Ronin Katana Melee + All 6 Non-Minigun Guns!)
   // =========================================================================
   const sharedBotGeo = {
     chest: new RoundedBoxGeometry(0.74, 0.54, 0.42, 2, 0.08),
@@ -976,18 +1511,31 @@ export function createArenaWorld(mount: HTMLElement) {
     shin: new RoundedBoxGeometry(0.21, 0.42, 0.24, 2, 0.04),
     shinGlow: new THREE.BoxGeometry(0.12, 0.18, 0.04),
     boot: new RoundedBoxGeometry(0.27, 0.17, 0.4, 2, 0.04),
-    // Class-specific Silhouette & Weapon Geometries
-    carbine: new RoundedBoxGeometry(0.12, 0.15, 0.54, 2, 0.025),
-    muzzleTip: new THREE.BoxGeometry(0.065, 0.065, 0.06),
-    sniperRifle: new RoundedBoxGeometry(0.1, 0.14, 0.92, 2, 0.02),
-    energyBlade: new THREE.BoxGeometry(0.035, 0.11, 0.64),
+    // Class Silhouettes
     thrusterWing: new THREE.BoxGeometry(0.055, 0.56, 0.42),
     cloakFin: new THREE.BoxGeometry(0.04, 0.72, 0.3),
     riotShield: new RoundedBoxGeometry(0.66, 1.18, 0.05, 2, 0.04),
     shieldFrame: new THREE.BoxGeometry(0.7, 0.06, 0.07),
     titanCrest: new RoundedBoxGeometry(0.72, 0.14, 0.3, 2, 0.03),
     titanPod: new RoundedBoxGeometry(0.28, 0.36, 0.4, 2, 0.04),
-    titanCannon: new THREE.CylinderGeometry(0.065, 0.075, 0.72, 10),
+    roninHorn: new THREE.ConeGeometry(0.045, 0.32, 6),
+    roninSaya: new THREE.BoxGeometry(0.045, 0.07, 1.08),
+    // Bot Loadout Weapons (Katana + 6 Ranged Guns — ZERO Minigun!)
+    katanaHilt: new THREE.CylinderGeometry(0.024, 0.024, 0.28, 8),
+    katanaTsuba: new THREE.CylinderGeometry(0.075, 0.075, 0.02, 12),
+    katanaSpine: new THREE.BoxGeometry(0.022, 0.05, 1.12),
+    katanaEdge: new THREE.BoxGeometry(0.016, 0.032, 1.16),
+    botRifleBody: new RoundedBoxGeometry(0.11, 0.15, 0.58, 2, 0.02),
+    botBarrel: new THREE.CylinderGeometry(0.022, 0.025, 0.46, 8),
+    botSmgBody: new RoundedBoxGeometry(0.105, 0.13, 0.42, 2, 0.02),
+    botDrum: new THREE.CylinderGeometry(0.075, 0.075, 0.12, 10),
+    botShotgunBody: new RoundedBoxGeometry(0.13, 0.15, 0.62, 2, 0.025),
+    botSniperBody: new RoundedBoxGeometry(0.1, 0.14, 0.94, 2, 0.02),
+    botScope: new THREE.CylinderGeometry(0.035, 0.035, 0.32, 10),
+    botRevolverBody: new RoundedBoxGeometry(0.09, 0.13, 0.46, 2, 0.02),
+    botPlasmaBody: new RoundedBoxGeometry(0.13, 0.16, 0.56, 2, 0.025),
+    botPlasmaCore: new THREE.SphereGeometry(0.05, 10, 8),
+    muzzleTip: new THREE.BoxGeometry(0.06, 0.06, 0.06),
   };
   for (const g of Object.values(sharedBotGeo)) {
     permanentGeometries.push(g);
@@ -1035,6 +1583,71 @@ export function createArenaWorld(mount: HTMLElement) {
     return mesh;
   }
 
+  function buildBotLoadoutModels(
+    armPivot: THREE.Group,
+    glowMat: THREE.MeshStandardMaterial,
+    glowMeshes: THREE.Mesh[],
+  ): Record<BotLoadoutId, THREE.Group> {
+    // Note: Bot faces +Z in local space; right arm is s = +1 (or -1), forward is +Z!
+    const katana = new THREE.Group();
+    const hilt = addBotPart(sharedBotGeo.katanaHilt, gunGripMat, 0, -0.58, 0.16, katana);
+    hilt.rotation.x = Math.PI / 2 - 0.38;
+    const tsuba = addBotPart(sharedBotGeo.katanaTsuba, gunGold, 0, -0.53, 0.29, katana);
+    tsuba.rotation.x = Math.PI / 2 - 0.38;
+    const bladeHolder = new THREE.Group();
+    bladeHolder.position.set(0, -0.53, 0.3);
+    bladeHolder.rotation.x = -0.38;
+    addBotPart(sharedBotGeo.katanaSpine, gunChrome, 0, 0.012, 0.56, bladeHolder, true);
+    const kEdge = addBotPart(sharedBotGeo.katanaEdge, katanaBladeGlow, 0, -0.015, 0.58, bladeHolder);
+    void kEdge;
+    katana.add(bladeHolder);
+    armPivot.add(katana);
+
+    const rifle = new THREE.Group();
+    addBotPart(sharedBotGeo.botRifleBody, gunChassis, 0, -0.56, 0.28, rifle, true);
+    const rBrl = addBotPart(sharedBotGeo.botBarrel, gunChrome, 0, -0.54, 0.68, rifle);
+    rBrl.rotation.x = Math.PI / 2;
+    const rTip = addBotPart(sharedBotGeo.muzzleTip, glowMat, 0, -0.54, 0.9, rifle);
+    glowMeshes.push(rTip);
+    armPivot.add(rifle);
+
+    const smg = new THREE.Group();
+    addBotPart(sharedBotGeo.botSmgBody, gunChassis, 0, -0.56, 0.24, smg, true);
+    const sSup = addBotPart(sharedBotGeo.botBarrel, darkMetal, 0, -0.55, 0.56, smg);
+    sSup.rotation.x = Math.PI / 2;
+    const sDrum = addBotPart(sharedBotGeo.botDrum, smgVioletGlow, 0, -0.66, 0.26, smg);
+    sDrum.rotation.z = Math.PI / 2;
+    armPivot.add(smg);
+
+    const shotgun = new THREE.Group();
+    addBotPart(sharedBotGeo.botShotgunBody, gunChassis, 0, -0.56, 0.3, shotgun, true);
+    for (const bx of [-0.03, 0.03]) {
+      const sb = addBotPart(sharedBotGeo.botBarrel, gunChrome, bx, -0.53, 0.72, shotgun);
+      sb.rotation.x = Math.PI / 2;
+    }
+    addBotPart(sharedBotGeo.muzzleTip, shotgunAmberGlow, 0, -0.59, 0.52, shotgun);
+    armPivot.add(shotgun);
+
+    const dmr = new THREE.Group();
+    addBotPart(sharedBotGeo.botSniperBody, gunChassis, 0, -0.55, 0.44, dmr, true);
+    const dScope = addBotPart(sharedBotGeo.botScope, gunAlloy, 0, -0.44, 0.36, dmr);
+    dScope.rotation.x = Math.PI / 2;
+    addBotPart(sharedBotGeo.muzzleTip, dmrIceGlow, 0, -0.55, 0.93, dmr);
+    armPivot.add(dmr);
+
+    const revolver = new THREE.Group();
+    addBotPart(sharedBotGeo.botRevolverBody, gunChrome, 0, -0.55, 0.28, revolver, true);
+    addBotPart(sharedBotGeo.muzzleTip, gunGold, 0, -0.51, 0.38, revolver);
+    armPivot.add(revolver);
+
+    const plasma = new THREE.Group();
+    addBotPart(sharedBotGeo.botPlasmaBody, gunChassis, 0, -0.56, 0.28, plasma, true);
+    addBotPart(sharedBotGeo.botPlasmaCore, plasmaCyanGlow, 0, -0.55, 0.62, plasma);
+    armPivot.add(plasma);
+
+    return { katana, rifle, smg, shotgun, dmr, revolver, plasma };
+  }
+
   function createBotActor(
     x: number,
     z: number,
@@ -1058,7 +1671,6 @@ export function createArenaWorld(mount: HTMLElement) {
       roughness: 0.18,
     });
 
-    // Sculpted Anatomical Torso (Chest + Abs + Pelvis + Backpack + Arc Core)
     const body = tagHitbox(
       addBotPart(sharedBotGeo.chest, armorMat, 0, 1.5, 0, torsoGroup, true),
       index,
@@ -1093,7 +1705,6 @@ export function createArenaWorld(mount: HTMLElement) {
     );
     core.rotation.x = Math.PI / 2;
 
-    // Sculpted Helmet, Angled Brow, Ear Comms & Panoramic Visor
     tagHitbox(
       addBotPart(sharedBotGeo.neck, secMat, 0, 1.86, 0, torsoGroup),
       index,
@@ -1125,8 +1736,7 @@ export function createArenaWorld(mount: HTMLElement) {
       hitboxMeshes,
     );
 
-    // Class-Specific Backpacks / Silhouettes
-    // Heavy Titan: Centurion Crest + Dual Shoulder Missile Pods
+    // Heavy Titan: Centurion Crest + Dual Shoulder Armor Pods
     const crest = tagHitbox(
       addBotPart(sharedBotGeo.titanCrest, glowMat, 0, 2.42, -0.02, torsoGroup),
       index,
@@ -1142,24 +1752,52 @@ export function createArenaWorld(mount: HTMLElement) {
     const wingR = addBotPart(sharedBotGeo.thrusterWing, glowMat, 0.34, 1.66, -0.32, torsoGroup);
     wingR.rotation.set(-0.42, 0.22, -0.18);
 
+    // Ronin Melee Sword Assassin: Samurai Kabuto Crescent Horns + Back Katana Saya Scabbard!
+    const roninHornL = addBotPart(sharedBotGeo.roninHorn, glowMat, -0.18, 2.42, 0.14, torsoGroup);
+    roninHornL.rotation.set(-0.22, 0, 0.42);
+    const roninHornR = addBotPart(sharedBotGeo.roninHorn, glowMat, 0.18, 2.42, 0.14, torsoGroup);
+    roninHornR.rotation.set(-0.22, 0, -0.42);
+    const roninSaya = addBotPart(sharedBotGeo.roninSaya, secMat, -0.12, 1.42, -0.34, torsoGroup);
+    roninSaya.rotation.set(0.35, 0, 0.65);
+
     // Phantom: Recon Stealth Cloak Stabilizers
     const cloakL = addBotPart(sharedBotGeo.cloakFin, secMat, -0.32, 1.32, -0.28, torsoGroup);
     cloakL.rotation.set(0.18, 0, 0.14);
     const cloakR = addBotPart(sharedBotGeo.cloakFin, secMat, 0.32, 1.32, -0.28, torsoGroup);
     cloakR.rotation.set(0.18, 0, -0.14);
 
-    const strikerGear: THREE.Object3D[] = [];
     const rusherGear: THREE.Object3D[] = [wingL, wingR];
+    const roninGear: THREE.Object3D[] = [roninHornL, roninHornR, roninSaya];
     const phantomGear: THREE.Object3D[] = [cloakL, cloakR];
     const wardenGear: THREE.Object3D[] = [];
     const heavyGear: THREE.Object3D[] = [crest, podLeft, podRight];
 
     const limbs: THREE.Object3D[] = [];
     const armorMeshes: THREE.Mesh[] = [body, pelvis, coreRing, head, podLeft, podRight];
-    const secondaryMeshes: THREE.Mesh[] = [abs, chestPlate, backpack, brow, cloakL, cloakR];
-    const glowMeshes: THREE.Mesh[] = [core, visor, headBeacon, crest, wingL, wingR];
+    const secondaryMeshes: THREE.Mesh[] = [
+      abs,
+      chestPlate,
+      backpack,
+      brow,
+      cloakL,
+      cloakR,
+      roninSaya,
+    ];
+    const glowMeshes: THREE.Mesh[] = [
+      core,
+      visor,
+      headBeacon,
+      crest,
+      wingL,
+      wingR,
+      roninHornL,
+      roninHornR,
+    ];
 
-    // Articulated Arms + Handheld Class Weapons/Shields + Articulated Legs
+    let leftArmPivot!: THREE.Group;
+    let rightArmPivot!: THREE.Group;
+    let loadoutGroups!: Record<BotLoadoutId, THREE.Group>;
+
     for (const s of [-1, 1]) {
       const shoulder = tagHitbox(
         addBotPart(sharedBotGeo.pauldron, armorMat, s * 0.54, 1.68, 0, torsoGroup, true),
@@ -1197,13 +1835,8 @@ export function createArenaWorld(mount: HTMLElement) {
       secondaryMeshes.push(bicep);
       armorMeshes.push(forearm);
 
-      // Rusher Dual Wrist Energy Blades (both arms!)
-      const blade = addBotPart(sharedBotGeo.energyBlade, glowMat, s * 0.06, -0.58, 0.34, armPivot);
-      glowMeshes.push(blade);
-      rusherGear.push(blade);
-
       if (s === -1) {
-        // Warden Front Ballistic Energy Riot-Shield on Left Arm!
+        leftArmPivot = armPivot;
         const shieldGroup = new THREE.Group();
         shieldGroup.position.set(0.18, -0.32, 0.38);
         addBotPart(sharedBotGeo.riotShield, wardenShieldGlassMat, 0, 0, 0, shieldGroup);
@@ -1213,29 +1846,11 @@ export function createArenaWorld(mount: HTMLElement) {
         armPivot.add(shieldGroup);
         wardenGear.push(shieldGroup);
       } else {
-        // Right-Hand Weapons per Class!
-        const carbine = addBotPart(sharedBotGeo.carbine, gunChassis, 0, -0.58, 0.24, armPivot);
-        const cTip = addBotPart(sharedBotGeo.muzzleTip, glowMat, 0, -0.58, 0.52, armPivot);
-        glowMeshes.push(cTip);
-        strikerGear.push(carbine, cTip);
-
-        const wGun = addBotPart(sharedBotGeo.carbine, gunChassis, 0, -0.58, 0.24, armPivot);
-        wardenGear.push(wGun);
-
-        const sniper = addBotPart(sharedBotGeo.sniperRifle, gunChassis, 0, -0.56, 0.4, armPivot);
-        const sTip = addBotPart(sharedBotGeo.muzzleTip, glowMat, 0, -0.56, 0.87, armPivot);
-        glowMeshes.push(sTip);
-        phantomGear.push(sniper, sTip);
-
-        const cannon = addBotPart(sharedBotGeo.titanCannon, gunChassis, 0, -0.58, 0.32, armPivot);
-        cannon.rotation.x = Math.PI / 2;
-        const tTip = addBotPart(sharedBotGeo.muzzleTip, glowMat, 0, -0.58, 0.69, armPivot);
-        glowMeshes.push(tTip);
-        heavyGear.push(cannon, tTip);
+        rightArmPivot = armPivot;
+        loadoutGroups = buildBotLoadoutModels(armPivot, glowMat, glowMeshes);
       }
       limbs.push(armPivot);
 
-      // Articulated Two-Part Leg (Thigh + Glowing Knee + Tapered Shin + Combat Boot)
       const legPivot = new THREE.Group();
       legPivot.position.set(s * 0.23, 0.84, 0);
       group.add(legPivot);
@@ -1271,7 +1886,7 @@ export function createArenaWorld(mount: HTMLElement) {
     }
 
     const hpCanvas = document.createElement('canvas');
-    hpCanvas.width = 240;
+    hpCanvas.width = 256;
     hpCanvas.height = 58;
     const hpTex = new THREE.CanvasTexture(hpCanvas);
     hpTex.colorSpace = THREE.SRGBColorSpace;
@@ -1284,25 +1899,29 @@ export function createArenaWorld(mount: HTMLElement) {
     permanentMaterials.push(hpMat);
     const hpSprite = new THREE.Sprite(hpMat);
     hpSprite.position.set(0, 2.78, 0);
-    hpSprite.scale.set(1.6, 0.4, 1);
+    hpSprite.scale.set(1.72, 0.4, 1);
     hpSprite.visible = false;
     group.add(hpSprite);
 
     const actor: BotActor = {
       index,
       kind,
+      loadout: 'rifle',
       group,
       torsoGroup,
+      rightArmPivot,
+      leftArmPivot,
       body,
       hitboxMeshes,
       armorMeshes,
       secondaryMeshes,
       glowMeshes,
-      strikerGear,
       rusherGear,
+      roninGear,
       phantomGear,
       wardenGear,
       heavyGear,
+      loadoutGroups,
       limbs,
       hpSprite,
       hpCanvas,
@@ -1312,12 +1931,13 @@ export function createArenaWorld(mount: HTMLElement) {
       speed: spec.speed,
       phase: Math.random() * 7,
       cooldown: 1 + Math.random() * 2.4,
+      slashAnim: 0,
       dead: false,
       hitFlash: 0,
       wasFlashing: false,
       deathAt: 0,
     };
-    configureBotKind(actor, kind);
+    configureBotKind(actor, kind, index);
     bots.push(actor);
     return actor;
   }
@@ -1333,7 +1953,8 @@ export function createArenaWorld(mount: HTMLElement) {
     if (Math.abs(ratio - bot.lastHpRatio) > 0.006) {
       bot.lastHpRatio = ratio;
       const spec = BOT_SPECS[bot.kind];
-      drawBotHpBar(bot.hpCanvas, spec.label, ratio, spec.glowColor);
+      const wepShort = BOT_WEAPON_TUNING[bot.loadout].code.split('-')[0];
+      drawBotHpBar(bot.hpCanvas, `${spec.label} · ${wepShort}`, ratio, spec.glowColor);
       const map = (bot.hpSprite.material as THREE.SpriteMaterial).map;
       if (map) map.needsUpdate = true;
     }
@@ -1370,19 +1991,28 @@ export function createArenaWorld(mount: HTMLElement) {
     }
   }
 
-  function configureBotKind(bot: BotActor, kind: BotKind): void {
+  function configureBotKind(bot: BotActor, kind: BotKind, weaponSeed = bot.index): void {
     const spec = BOT_SPECS[kind];
+    const loadout = pickBotLoadout(kind, weaponSeed);
     bot.kind = kind;
+    bot.loadout = loadout;
+    bot.slashAnim = 0;
     bot.maxHealth = spec.maxHealth;
-    bot.speed = spec.speed * (0.93 + (bot.index % 3) * 0.07);
+    bot.speed = spec.speed * (0.94 + (bot.index % 3) * 0.06);
     bot.group.scale.setScalar(spec.scale);
-    // Rusher leans aggressively forward when sprinting!
-    bot.torsoGroup.rotation.x = kind === 'rusher' ? 0.14 : 0;
-    for (const o of bot.strikerGear) o.visible = kind === 'striker';
+    bot.torsoGroup.rotation.set(kind === 'ronin' ? 0.18 : kind === 'rusher' ? 0.12 : 0, 0, 0);
+    bot.rightArmPivot.rotation.set(0, 0, 0);
+
     for (const o of bot.rusherGear) o.visible = kind === 'rusher';
+    for (const o of bot.roninGear) o.visible = kind === 'ronin';
     for (const o of bot.phantomGear) o.visible = kind === 'phantom';
     for (const o of bot.wardenGear) o.visible = kind === 'warden';
     for (const o of bot.heavyGear) o.visible = kind === 'heavy';
+
+    for (const [id, grp] of Object.entries(bot.loadoutGroups) as [BotLoadoutId, THREE.Group][]) {
+      grp.visible = id === loadout;
+    }
+
     for (const s of bot.secondaryMeshes) {
       (s.material as THREE.MeshStandardMaterial).color.set(spec.secondaryColor);
     }
@@ -1407,7 +2037,7 @@ export function createArenaWorld(mount: HTMLElement) {
   }
 
   // =========================================================================
-  // Extreme GPU Optimization: Single-Draw-Call InstancedMesh VFX Pools!
+  // Single-Draw-Call InstancedMesh VFX Pools + Cyber-Katana Slash Arcs!
   // =========================================================================
   const _zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
   const _instMat4 = new THREE.Matrix4();
@@ -1419,7 +2049,7 @@ export function createArenaWorld(mount: HTMLElement) {
   const _zAxis = new THREE.Vector3(0, 0, 1);
 
   // 1. Pooled Tracers
-  const TRACER_POOL_SIZE = 34;
+  const TRACER_POOL_SIZE = 42;
   const tracerPool: PooledTracer[] = [];
   let tracerCursor = 0;
   for (let i = 0; i < TRACER_POOL_SIZE; i++) {
@@ -1443,7 +2073,28 @@ export function createArenaWorld(mount: HTMLElement) {
     tracerPool.push({ line, posAttr, mat, life: 0, maxLife: 0.13, active: false });
   }
 
-  // 2. Single-Draw-Call Instanced Sparks (160 particles = 1 draw call!)
+  // 2. Pooled 3D Cyber-Katana Crescent Slash Arcs!
+  const slashGeo = new THREE.RingGeometry(0.68, 1.38, 22, 1, -1.1, 2.2);
+  permanentGeometries.push(slashGeo);
+  const SLASH_POOL_SIZE = 6;
+  const slashPool: PooledSlashArc[] = [];
+  let slashCursor = 0;
+  for (let i = 0; i < SLASH_POOL_SIZE; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: '#ff3864',
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    permanentMaterials.push(mat);
+    const mesh = new THREE.Mesh(slashGeo, mat);
+    mesh.visible = false;
+    scene.add(mesh);
+    slashPool.push({ mesh, mat, life: 0, maxLife: 0.24, active: false });
+  }
+
+  // 3. Instanced Sparks
   const SPARK_POOL_SIZE = 160;
   const sparkGeo = new THREE.BoxGeometry(0.08, 0.08, 0.14);
   const sparkMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
@@ -1471,7 +2122,7 @@ export function createArenaWorld(mount: HTMLElement) {
   scene.add(sparkInstanced);
   let sparkCursor = 0;
 
-  // 3. Single-Draw-Call Instanced Brass Shells (32 shells = 1 draw call!)
+  // 4. Instanced Brass Shells
   const SHELL_POOL_SIZE = 32;
   const shellGeo = new THREE.CylinderGeometry(0.013, 0.013, 0.056, 8);
   permanentGeometries.push(shellGeo);
@@ -1500,7 +2151,7 @@ export function createArenaWorld(mount: HTMLElement) {
   scene.add(shellInstanced);
   let shellCursor = 0;
 
-  // 4. Single-Draw-Call Instanced Surface Impact Decals/Rings (36 marks = 1 draw call!)
+  // 5. Instanced Surface Impact Decals
   const DECAL_POOL_SIZE = 36;
   const decalGeo = new THREE.RingGeometry(0.04, 0.13, 14);
   const decalMat = new THREE.MeshBasicMaterial({
@@ -1530,7 +2181,7 @@ export function createArenaWorld(mount: HTMLElement) {
   scene.add(decalInstanced);
   let decalCursor = 0;
 
-  // 5. Pooled Shockwave Rings & Plasma AoE Spheres
+  // 6. Pooled Shockwave Rings & Plasma AoE Spheres
   const shockGeo = new THREE.RingGeometry(0.25, 0.46, 28);
   const blastSphereGeo = new THREE.SphereGeometry(1, 18, 14);
   permanentGeometries.push(shockGeo, blastSphereGeo);
@@ -1555,7 +2206,7 @@ export function createArenaWorld(mount: HTMLElement) {
     shockPool.push({ mesh, mat, isSphere, life: 0, maxLife: 0.44, maxScale: 5.0, active: false });
   }
 
-  // 6. Pooled 3D Damage Popups
+  // 7. Pooled 3D Damage Popups
   const POPUP_POOL_SIZE = 22;
   const popupPool: PooledPopup[] = [];
   let popupCursor = 0;
@@ -1582,6 +2233,7 @@ export function createArenaWorld(mount: HTMLElement) {
   const _shellLocal = new THREE.Vector3();
   const _shellDir = new THREE.Vector3();
   const _deathPoint = new THREE.Vector3();
+  const _slashSparkPoint = new THREE.Vector3();
 
   function spawnTracer(from: THREE.Vector3, to: THREE.Vector3, color: string, life = 0.12): void {
     const item = tracerPool[tracerCursor];
@@ -1600,6 +2252,31 @@ export function createArenaWorld(mount: HTMLElement) {
     item.maxLife = life;
     item.active = true;
     item.line.visible = true;
+  }
+
+  function triggerBotSlash(bot: BotActor): void {
+    bot.slashAnim = 1.0;
+    const arc = slashPool[slashCursor];
+    slashCursor = (slashCursor + 1) % SLASH_POOL_SIZE;
+    const yaw = bot.group.rotation.y;
+    const fwdX = Math.sin(yaw);
+    const fwdZ = Math.cos(yaw);
+    arc.mesh.position.set(
+      bot.group.position.x + fwdX * 0.95,
+      bot.group.position.y + 1.38,
+      bot.group.position.z + fwdZ * 0.95,
+    );
+    arc.mesh.rotation.set(Math.PI * 0.35, yaw, (bot.index % 2 === 0 ? 1 : -1) * 0.58);
+    arc.mesh.scale.setScalar(0.72);
+    arc.mat.color.set('#ff3864');
+    arc.mat.opacity = 0.95;
+    arc.life = 0.24;
+    arc.maxLife = 0.24;
+    arc.active = true;
+    arc.mesh.visible = true;
+
+    _slashSparkPoint.copy(arc.mesh.position);
+    spawnImpact(_slashSparkPoint, '#ff6b8b', 8);
   }
 
   function spawnImpact(
@@ -1627,7 +2304,6 @@ export function createArenaWorld(mount: HTMLElement) {
     }
     if (sparkInstanced.instanceColor) sparkInstanced.instanceColor.needsUpdate = true;
 
-    // Leave glowing bullet scorch ring on surface!
     if (surfaceNormal && currentQuality !== 'low') {
       const dIdx = decalCursor;
       decalCursor = (decalCursor + 1) % DECAL_POOL_SIZE;
@@ -1644,7 +2320,6 @@ export function createArenaWorld(mount: HTMLElement) {
 
   function spawnPlasmaBlast(point: THREE.Vector3, radius: number, colorHex: string): void {
     spawnImpact(point, colorHex, 14);
-    // Find one of the 4 sphere slots (indices 10..13)
     const sphereIdx = 10 + (shockCursor % 4);
     shockCursor++;
     const sw = shockPool[sphereIdx];
@@ -1659,11 +2334,17 @@ export function createArenaWorld(mount: HTMLElement) {
     sw.mesh.visible = true;
   }
 
-  function spawnShellCasing(): void {
+  function spawnShellCasing(thirdPerson = false, playerYaw = 0): void {
     if (currentQuality === 'low') return;
-    _shellLocal.set(0.12, 0.04, -0.05);
-    weaponRig.localToWorld(_shellLocal);
-    _shellDir.set(1, 0.42, -0.15).applyQuaternion(camera.quaternion).normalize();
+    if (thirdPerson) {
+      _shellLocal.set(0.08, 0.04, -0.1);
+      tpWeaponMount.localToWorld(_shellLocal);
+      _shellDir.set(Math.cos(playerYaw), 0.45, -Math.sin(playerYaw)).normalize();
+    } else {
+      _shellLocal.set(0.12, 0.04, -0.05);
+      weaponRig.localToWorld(_shellLocal);
+      _shellDir.set(1, 0.42, -0.15).applyQuaternion(camera.quaternion).normalize();
+    }
 
     const idx = shellCursor;
     shellCursor = (shellCursor + 1) % SHELL_POOL_SIZE;
@@ -1687,7 +2368,6 @@ export function createArenaWorld(mount: HTMLElement) {
   function spawnDeathBurst(x: number, z: number, colorHex: string): void {
     _deathPoint.set(x, 1.38, z);
     spawnImpact(_deathPoint, colorHex, 18);
-    // Spawn dual concentric ground shockwaves (slots 0..9)
     for (let w = 0; w < 2; w++) {
       const slot = (shockCursor + w) % 10;
       const sw = shockPool[slot];
@@ -1746,6 +2426,10 @@ export function createArenaWorld(mount: HTMLElement) {
       tracerPool[i].active = false;
       tracerPool[i].line.visible = false;
     }
+    for (let i = 0; i < SLASH_POOL_SIZE; i++) {
+      slashPool[i].active = false;
+      slashPool[i].mesh.visible = false;
+    }
     for (let i = 0; i < SPARK_POOL_SIZE; i++) {
       sparkStates[i].active = false;
       sparkInstanced.setMatrixAt(i, _zeroMatrix);
@@ -1781,10 +2465,13 @@ export function createArenaWorld(mount: HTMLElement) {
       }
     }
     muzzle.intensity = Math.max(0, muzzle.intensity - dt * 75);
+    tpMuzzleLight.intensity = Math.max(0, tpMuzzleLight.intensity - dt * 75);
 
-    // Animated Moving Weapon Parts!
+    // Animated Moving Weapon Parts (1st-Person & 3rd-Person!)
     if (minigunSpinVel > 0.001) {
-      minigunBarrels.rotation.z += minigunSpinVel * dt;
+      const spinStep = minigunSpinVel * dt;
+      minigunBarrels.rotation.z += spinStep;
+      tpMinigunBarrels.rotation.z += spinStep;
       minigunSpinVel = Math.max(0, minigunSpinVel - dt * 24);
     }
     if (boltKick > 0.001) {
@@ -1822,7 +2509,6 @@ export function createArenaWorld(mount: HTMLElement) {
       }
     }
 
-    // Biome-aware weather particles
     if (currentQuality !== 'low') {
       const verticalVel =
         activeMapSpec.id === 'cryo_glacier'
@@ -1854,7 +2540,20 @@ export function createArenaWorld(mount: HTMLElement) {
       }
     }
 
-    // Update Instanced Sparks in 1 batch!
+    for (let i = 0; i < SLASH_POOL_SIZE; i++) {
+      const arc = slashPool[i];
+      if (!arc.active) continue;
+      arc.life -= dt;
+      if (arc.life <= 0) {
+        arc.active = false;
+        arc.mesh.visible = false;
+      } else {
+        const p = 1 - arc.life / arc.maxLife;
+        arc.mesh.scale.setScalar(0.72 + p * 0.85);
+        arc.mat.opacity = (1 - p) * 0.92;
+      }
+    }
+
     let sparksDirty = false;
     for (let i = 0; i < SPARK_POOL_SIZE; i++) {
       const s = sparkStates[i];
@@ -1882,7 +2581,6 @@ export function createArenaWorld(mount: HTMLElement) {
     }
     if (sparksDirty) sparkInstanced.instanceMatrix.needsUpdate = true;
 
-    // Update Instanced Brass Shells in 1 batch!
     let shellsDirty = false;
     for (let i = 0; i < SHELL_POOL_SIZE; i++) {
       const c = shellStates[i];
@@ -1915,7 +2613,6 @@ export function createArenaWorld(mount: HTMLElement) {
     }
     if (shellsDirty) shellInstanced.instanceMatrix.needsUpdate = true;
 
-    // Update Instanced Surface Impact Decals in 1 batch!
     let decalsDirty = false;
     for (let i = 0; i < DECAL_POOL_SIZE; i++) {
       const d = decalStates[i];
@@ -2031,6 +2728,7 @@ export function createArenaWorld(mount: HTMLElement) {
     }
     renderer.shadowMap.needsUpdate = true;
     motes.visible = quality !== 'low';
+    playerHeroLight.visible = quality !== 'low';
   }
 
   function renderFrame(): void {
@@ -2074,6 +2772,7 @@ export function createArenaWorld(mount: HTMLElement) {
     scene,
     camera,
     weaponRig,
+    playerAvatarGroup,
     obstacleMeshes,
     bots,
     botHitboxMeshes,
@@ -2082,9 +2781,12 @@ export function createArenaWorld(mount: HTMLElement) {
     setEnemyHighlight,
     setActiveWeaponModel,
     syncAdsVisuals,
+    updatePlayerAvatar,
+    getThirdPersonMuzzleWorldPos,
     updateWeaponAmmoBar,
     triggerMuzzleFlash,
     triggerWeaponAction,
+    triggerBotSlash,
     configureBotKind,
     setBotHitFlashVisual,
     updateBotHealthBar,

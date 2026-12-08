@@ -2,9 +2,9 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'AIMFORGE 6.0 — Kho Súng 7 Vũ Khí 3D & Đấu Trường PBR Offline',
+  title: 'AIMFORGE 7.0 — Kho Súng 7 Vũ Khí 3D & Đấu Trường PBR Offline',
   description:
-    'Game bắn súng góc nhìn thứ nhất 3D HDR Offline với kho súng 7 vũ khí, 5 chủng địch 3D, âm thanh 3D Spatial và 11 bản đồ chiến đấu.',
+    'Game bắn súng góc nhìn đa camera 3D HDR Offline với kho súng 7 vũ khí, 6 chủng địch 3D (kiếm khách cận chiến + 6 loại súng), âm thanh 3D Spatial và 11 bản đồ chiến đấu.',
   icons: {
     icon: [
       { url: '/icon.svg', type: 'image/svg+xml' },

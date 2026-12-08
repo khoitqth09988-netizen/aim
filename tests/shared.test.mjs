@@ -26,16 +26,28 @@ import {
   AGENT_SKINS,
   AGENT_SKIN_ORDER,
   ARENA_THEMES,
+  BOT_ALLOWED_WEAPONS,
   BOT_ORDER,
   BOT_SPECS,
+  BOT_WEAPON_TUNING,
+  MAX_BOT_NONCRIT_DAMAGE,
   buildWaveRoster,
+  computeBotAttackDamage,
   isAgentSkinId,
   isArenaTheme,
   isGameMode,
+  pickBotLoadout,
   pickEndlessBotKind,
 } from '../src/shared/bots.ts';
 import { computeCareerProfile, computeMatchXp, isScore, sortScores } from '../src/lib/scores.ts';
-import { DEFAULT_SETTINGS, sanitizeSettings } from '../src/lib/settings.ts';
+import {
+  CAMERA_PERSPECTIVES,
+  CAMERA_PERSPECTIVE_ORDER,
+  DEFAULT_SETTINGS,
+  cycleCameraPerspective,
+  isCameraPerspective,
+  sanitizeSettings,
+} from '../src/lib/settings.ts';
 import { SoundEngine, synthesizeBgmLoopWav, synthesizeWeaponPcm } from '../src/game/audio.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -187,10 +199,14 @@ test('7-weapon arsenal, AoE plasma splash, revolver, SMG, and Vulcan-X6 passcode
   assert.equal(limbHit?.zone, 'limb');
 });
 
-test('5 character classes, 4 agent skins, BGM settings, and career XP progression validate', () => {
-  assert.equal(BOT_ORDER.length, 5);
+test('6 character classes (incl. melee ronin), 4 agent skins, BGM settings, and career XP progression validate', () => {
+  assert.equal(BOT_ORDER.length, 6);
+  assert.ok(BOT_ORDER.includes('ronin'));
+  assert.equal(BOT_SPECS.ronin.isMelee, true);
+  assert.equal(BOT_SPECS.ronin.roleTitle.includes('KIẾM'), true);
   assert.ok(BOT_SPECS.phantom.fireRange > BOT_SPECS.striker.fireRange);
   assert.ok(BOT_SPECS.warden.maxHealth > BOT_SPECS.striker.maxHealth);
+  assert.ok(BOT_SPECS.ronin.stopDistance < BOT_SPECS.striker.stopDistance);
   assert.equal(AGENT_SKIN_ORDER.length, 4);
   for (const skinId of AGENT_SKIN_ORDER) {
     assert.equal(isAgentSkinId(skinId), true);
@@ -210,6 +226,8 @@ test('5 character classes, 4 agent skins, BGM settings, and career XP progressio
   assert.equal(wave2.includes('phantom'), true);
   assert.equal(wave4.includes('heavy'), true);
   assert.equal(wave4.includes('warden'), true);
+  assert.equal(wave1.includes('ronin'), true);
+  assert.equal(pickEndlessBotKind(5), 'ronin');
   assert.equal(pickEndlessBotKind(6), 'warden');
   assert.equal(pickEndlessBotKind(4), 'phantom');
 
@@ -269,6 +287,62 @@ test('5 character classes, 4 agent skins, BGM settings, and career XP progressio
   assert.equal(clean.bgmEnabled, false);
   assert.equal(clean.enemyHighlight, true);
   assert.equal(clean.showDamageNumbers, false);
+});
+
+test('bots wield all weapons except the 6-barrel minigun and always attack non-critically', () => {
+  assert.equal(BOT_ALLOWED_WEAPONS.length, 6);
+  assert.equal(BOT_ALLOWED_WEAPONS.includes('minigun'), false);
+  for (const gun of ['rifle', 'smg', 'shotgun', 'dmr', 'revolver', 'plasma']) {
+    assert.equal(BOT_ALLOWED_WEAPONS.includes(gun), true, `${gun} must be allowed for bots`);
+  }
+
+  // ronin always wields the katana; ranged classes never wield minigun across any seed
+  for (let seed = 0; seed < 200; seed++) {
+    assert.equal(pickBotLoadout('ronin', seed), 'katana');
+    const ranged = ['striker', 'rusher', 'phantom', 'warden', 'heavy'];
+    for (const kind of ranged) {
+      const loadout = pickBotLoadout(kind, seed);
+      assert.notEqual(loadout, 'minigun');
+      assert.equal(BOT_ALLOWED_WEAPONS.includes(loadout), true);
+    }
+  }
+
+  // every class x loadout x difficulty must be strictly non-critical and within [1, 18]
+  const allLoadouts = Object.keys(BOT_WEAPON_TUNING);
+  for (const kind of BOT_ORDER) {
+    for (const loadout of allLoadouts) {
+      for (const difficulty of ['easy', 'normal', 'hard']) {
+        const res = computeBotAttackDamage(kind, loadout, difficulty);
+        assert.equal(res.isCritical, false);
+        assert.ok(res.damage >= 1 && res.damage <= MAX_BOT_NONCRIT_DAMAGE, `${kind}/${loadout}/${difficulty} damage ${res.damage} in range`);
+      }
+    }
+  }
+});
+
+test('5 character camera perspectives cycle and sanitize correctly', () => {
+  assert.equal(CAMERA_PERSPECTIVE_ORDER.length, 5);
+  assert.equal(CAMERA_PERSPECTIVES.fps.id, 'fps');
+  assert.equal(CAMERA_PERSPECTIVES.tps_right.id, 'tps_right');
+  assert.equal(CAMERA_PERSPECTIVES.tps_left.id, 'tps_left');
+  assert.equal(CAMERA_PERSPECTIVES.tps_panoramic.id, 'tps_panoramic');
+  assert.equal(CAMERA_PERSPECTIVES.tps_front.id, 'tps_front');
+
+  for (const id of CAMERA_PERSPECTIVE_ORDER) {
+    assert.equal(isCameraPerspective(id), true);
+    assert.ok(CAMERA_PERSPECTIVES[id].label.length > 0);
+  }
+
+  // cycle wraps around through all 5 perspectives
+  assert.equal(cycleCameraPerspective('tps_right'), 'tps_left');
+  assert.equal(cycleCameraPerspective('fps'), 'tps_right');
+  assert.equal(isCameraPerspective('invalid'), false);
+
+  assert.equal(DEFAULT_SETTINGS.cameraMode, 'tps_right');
+  const clean = sanitizeSettings({ cameraMode: 'tps_front', agentName: 'AGENT' });
+  assert.equal(clean.cameraMode, 'tps_front');
+  const clean2 = sanitizeSettings({ cameraMode: 'nope' });
+  assert.equal(clean2.cameraMode, DEFAULT_SETTINGS.cameraMode);
 });
 
 test('PCM WAV weapon gunshots, dual BGM loops, SoundEngine HTMLAudio pools, and app icons validate', () => {
@@ -393,6 +467,10 @@ test('PCM WAV weapon gunshots, dual BGM loops, SoundEngine HTMLAudio pools, and 
     }
     engine.playEnemyShot('phantom', -0.75);
     engine.playEnemyShot('heavy', 0.8);
+    engine.playEnemyShot('ronin', 0.1);
+    engine.playEnemyAttack('katana', -0.4);
+    engine.playEnemyAttack('shotgun', 0.5);
+    engine.playCameraSwitch();
     engine.playHit(true, true);
     engine.playKill(true, 4, true, -0.5);
     engine.playInspect();
@@ -404,7 +482,7 @@ test('PCM WAV weapon gunshots, dual BGM loops, SoundEngine HTMLAudio pools, and 
     engine.dispose();
 
     assert.ok(loopPlays >= 2, 'Both Lobby and Combat BGM tracks must play');
-    assert.ok(playCalls >= 18, 'All 7 weapons and combat SFX must play');
+    assert.ok(playCalls >= 22, 'All 7 weapons and combat SFX must play');
     assert.equal(revokedBlobs, createdBlobs, 'All Blob URLs must be revoked on dispose');
   } finally {
     globalThis.window = prevWin;

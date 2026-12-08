@@ -11,6 +11,7 @@ function TouchControls({
   bridgeRef,
   ads,
   crouching,
+  cameraShortLabel,
   onLook,
   onFireChange,
   onToggleAds,
@@ -18,11 +19,13 @@ function TouchControls({
   onJump,
   onToggleCrouch,
   onHeal,
+  onCycleCamera,
   onPause,
 }: {
   bridgeRef: React.RefObject<TouchBridge>;
   ads: boolean;
   crouching: boolean;
+  cameraShortLabel: string;
   onLook: (dx: number, dy: number) => void;
   onFireChange: (down: boolean) => void;
   onToggleAds: () => void;
@@ -30,6 +33,7 @@ function TouchControls({
   onJump: () => void;
   onToggleCrouch: () => void;
   onHeal: () => void;
+  onCycleCamera: () => void;
   onPause: () => void;
 }) {
   const knobRef = useRef<HTMLDivElement | null>(null);
@@ -110,6 +114,9 @@ function TouchControls({
       />
 
       <div className="touch-actions">
+        <button type="button" className="touch-btn" onPointerDown={onCycleCamera}>
+          {cameraShortLabel}
+        </button>
         <button
           type="button"
           className={`touch-btn ${ads ? 'active' : ''}`}

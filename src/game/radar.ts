@@ -124,6 +124,17 @@ export function renderRadar(
       ctx.arc(ex, ez, 7.0, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(255, 46, 126, 0.3)';
       ctx.fill();
+    } else if (b.kind === 'ronin') {
+      // Diamond melee threat marker for Ronin sword assassin
+      ctx.beginPath();
+      ctx.moveTo(ex, ez - 5.2);
+      ctx.lineTo(ex + 5.2, ez);
+      ctx.lineTo(ex, ez + 5.2);
+      ctx.lineTo(ex - 5.2, ez);
+      ctx.closePath();
+      ctx.fillStyle = '#ff3864';
+      ctx.fill();
+      continue;
     }
     ctx.beginPath();
     const radius =

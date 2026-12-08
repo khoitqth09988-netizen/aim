@@ -8,10 +8,86 @@ import { isMapId, type MapId } from '../shared/maps.ts';
 
 export type CrosshairStyle = 'cross' | 'dot' | 'circle';
 export type GraphicsQuality = 'ultra' | 'high' | 'low';
+export type CameraPerspective =
+  | 'fps'
+  | 'tps_right'
+  | 'tps_left'
+  | 'tps_panoramic'
+  | 'tps_front';
+
+export type CameraPerspectiveSpec = {
+  id: CameraPerspective;
+  label: string;
+  shortLabel: string;
+  badge: string;
+  description: string;
+};
+
+export const CAMERA_PERSPECTIVE_ORDER: readonly CameraPerspective[] = [
+  'tps_right',
+  'tps_left',
+  'tps_panoramic',
+  'tps_front',
+  'fps',
+];
+
+export const CAMERA_PERSPECTIVES: Record<CameraPerspective, CameraPerspectiveSpec> = {
+  tps_right: {
+    id: 'tps_right',
+    label: 'VAI PHẢI 3D (TPS)',
+    shortLabel: 'VAI PHẢI',
+    badge: '3RD · R',
+    description: 'Góc nhìn thứ 3 qua vai phải sắc nét, hiển thị trọn vẹn nhân vật 3D & vũ khí.',
+  },
+  tps_left: {
+    id: 'tps_left',
+    label: 'VAI TRÁI 3D (TPS)',
+    shortLabel: 'VAI TRÁI',
+    badge: '3RD · L',
+    description: 'Góc nhìn thứ 3 qua vai trái tối ưu kê góc & quan sát bộ giáp bên trái.',
+  },
+  tps_panoramic: {
+    id: 'tps_panoramic',
+    label: 'TOÀN CẢNH ĐIỆN ẢNH',
+    shortLabel: 'TOÀN CẢNH',
+    badge: 'WIDE 3D',
+    description: 'Góc máy hành động tầm rộng bao quát chuyển động parkour, động cơ lưng & đấu trường.',
+  },
+  tps_front: {
+    id: 'tps_front',
+    label: 'DIỆN MẠO TRƯỚC MẶT',
+    shortLabel: 'TRƯỚC MẶT',
+    badge: 'HERO 3D',
+    description: 'Chiêm ngưỡng trực diện mũ giáp, lõi năng lượng ngực & súng (tự chuyển qua vai khi ngắm).',
+  },
+  fps: {
+    id: 'fps',
+    label: 'GÓC NHÌN THỨ 1 (FPS)',
+    shortLabel: 'THỨ NHẤT',
+    badge: '1ST · FPS',
+    description: 'Góc nhìn tay súng thứ nhất truyền thống với kính ngắm quang học cận cảnh.',
+  },
+};
+
+export function isCameraPerspective(value: unknown): value is CameraPerspective {
+  return (
+    value === 'fps' ||
+    value === 'tps_right' ||
+    value === 'tps_left' ||
+    value === 'tps_panoramic' ||
+    value === 'tps_front'
+  );
+}
+
+export function cycleCameraPerspective(current: CameraPerspective): CameraPerspective {
+  const idx = CAMERA_PERSPECTIVE_ORDER.indexOf(current);
+  return CAMERA_PERSPECTIVE_ORDER[(idx + 1) % CAMERA_PERSPECTIVE_ORDER.length];
+}
 
 export type GameSettings = {
   agentName: string;
   agentSkin: AgentSkinId;
+  cameraMode: CameraPerspective;
   sensitivity: number;
   fov: number;
   volume: number;
@@ -29,7 +105,7 @@ export type GameSettings = {
   touchControls: boolean;
 };
 
-export const SETTINGS_KEY = 'aimforge-settings-v4';
+export const SETTINGS_KEY = 'aimforge-settings-v5';
 
 export const CROSSHAIR_COLORS: readonly { value: string; label: string }[] = [
   { value: '#b9f8d5', label: 'NGỌC LỤC' },
@@ -41,6 +117,7 @@ export const CROSSHAIR_COLORS: readonly { value: string; label: string }[] = [
 export const DEFAULT_SETTINGS: GameSettings = {
   agentName: 'ĐẶC VỤ 01',
   agentSkin: 'cyber_emerald',
+  cameraMode: 'tps_right',
   sensitivity: 1.0,
   fov: 76,
   volume: 0.85,
@@ -70,6 +147,9 @@ export function sanitizeSettings(raw: unknown): GameSettings {
   const agentSkin: AgentSkinId = isAgentSkinId(input.agentSkin)
     ? input.agentSkin
     : DEFAULT_SETTINGS.agentSkin;
+  const cameraMode: CameraPerspective = isCameraPerspective(input.cameraMode)
+    ? input.cameraMode
+    : DEFAULT_SETTINGS.cameraMode;
   const style: CrosshairStyle =
     input.crosshairStyle === 'dot' ||
     input.crosshairStyle === 'circle' ||
@@ -90,6 +170,7 @@ export function sanitizeSettings(raw: unknown): GameSettings {
   return {
     agentName: name || DEFAULT_SETTINGS.agentName,
     agentSkin,
+    cameraMode,
     sensitivity: Number(
       clampNum(input.sensitivity, 0.25, 3.0, DEFAULT_SETTINGS.sensitivity).toFixed(2),
     ),
@@ -124,8 +205,23 @@ export function sanitizeSettings(raw: unknown): GameSettings {
 export function readSettings(): GameSettings {
   if (typeof window === 'undefined') return { ...DEFAULT_SETTINGS };
   try {
-    const v4 = localStorage.getItem(SETTINGS_KEY);
-    if (v4) return sanitizeSettings(JSON.parse(v4));
+    const v5 = localStorage.getItem(SETTINGS_KEY);
+    if (v5) return sanitizeSettings(JSON.parse(v5));
+
+    const v4 = localStorage.getItem('aimforge-settings-v4');
+    if (v4) {
+      const parsed = JSON.parse(v4) as Record<string, unknown>;
+      const migrated = sanitizeSettings({
+        ...parsed,
+        cameraMode: 'tps_right',
+      });
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
+      } catch {
+        /* ignore */
+      }
+      return migrated;
+    }
 
     const legacy =
       localStorage.getItem('aimforge-settings-v3') ||
@@ -136,6 +232,7 @@ export function readSettings(): GameSettings {
     const legacyVol = typeof parsed.volume === 'number' ? parsed.volume : 0.85;
     const migrated = sanitizeSettings({
       ...parsed,
+      cameraMode: 'tps_right',
       muted: false,
       bgmEnabled: true,
       volume: Math.max(0.75, legacyVol),

@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import {
   Activity,
   Award,
+  Camera,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -24,6 +25,7 @@ import {
   Music,
   Sliders,
   Sparkles,
+  Swords,
   Trophy,
   Unlock,
   Volume2,
@@ -55,9 +57,13 @@ import {
   type Score,
 } from '@/lib/scores';
 import {
+  CAMERA_PERSPECTIVES,
+  CAMERA_PERSPECTIVE_ORDER,
   DEFAULT_SETTINGS,
+  cycleCameraPerspective,
   readSettings,
   writeSettings,
+  type CameraPerspective,
   type GameSettings,
 } from '@/lib/settings';
 import {
@@ -72,8 +78,10 @@ import {
   AGENT_SKINS,
   BOT_ORDER,
   BOT_SPECS,
+  BOT_WEAPON_TUNING,
   DIFFICULTY_TUNING,
   buildWaveRoster,
+  computeBotAttackDamage,
   pickEndlessBotKind,
   type AgentSkinId,
   type BotKind,
@@ -143,6 +151,8 @@ export default function Game() {
     heal: () => void;
     jump: () => void;
     inspect: () => void;
+    cycleCamera: () => void;
+    syncCameraMode: (mode: CameraPerspective) => void;
     toggleCrouch: () => void;
     toggleAds: () => void;
     setFire: (down: boolean) => void;
@@ -243,6 +253,7 @@ export default function Game() {
   const updateSettings = useCallback((next: GameSettings) => {
     const prevMap = settingsRef.current.mapId;
     const prevSkin = settingsRef.current.agentSkin;
+    const prevCam = settingsRef.current.cameraMode;
     const wasMuted = settingsRef.current.muted;
     const prevVol = settingsRef.current.volume;
     const clean = writeSettings(next);
@@ -258,10 +269,28 @@ export default function Game() {
     if (clean.agentSkin !== prevSkin) {
       gameRef.current?.applyAgentSkin(clean.agentSkin);
     }
+    if (clean.cameraMode !== prevCam) {
+      gameRef.current?.syncCameraMode(clean.cameraMode);
+    }
     if (clean.mapId !== prevMap) {
       gameRef.current?.applyMap(clean.mapId);
     }
   }, []);
+
+  const handleSelectCameraMode = useCallback(
+    (camMode: CameraPerspective) => {
+      soundRef.current?.unlockAudioFromGesture();
+      soundRef.current?.playCameraSwitch();
+      updateSettings({ ...settingsRef.current, cameraMode: camMode });
+      showBanner(`🎥 GÓC NHÌN: ${CAMERA_PERSPECTIVES[camMode].label}`, 1450);
+    },
+    [showBanner, updateSettings],
+  );
+
+  const handleCycleCameraMode = useCallback(() => {
+    const nextCam = cycleCameraPerspective(settingsRef.current.cameraMode);
+    handleSelectCameraMode(nextCam);
+  }, [handleSelectCameraMode]);
 
   useEffect(() => {
     const loadedSettings = readSettings();
@@ -275,6 +304,7 @@ export default function Game() {
     gameRef.current?.applyQuality(loadedSettings.quality);
     gameRef.current?.applyEnemyHighlight(loadedSettings.enemyHighlight);
     gameRef.current?.applyAgentSkin(loadedSettings.agentSkin);
+    gameRef.current?.syncCameraMode(loadedSettings.cameraMode);
     gameRef.current?.applyMap(loadedSettings.mapId);
     queueMicrotask(() => {
       setSettings(loadedSettings);
@@ -355,11 +385,14 @@ export default function Game() {
     world.setEnemyHighlight(settingsRef.current.enemyHighlight);
     world.applyAgentSkin(settingsRef.current.agentSkin);
     let currentMap = world.loadMap(settingsRef.current.mapId);
+    world.setActiveWeaponModel(startWeaponRef.current);
 
     const { renderer, camera, weaponRig, bots } = world;
 
     let state: Status = 'ready';
     let data: HudStats = createInitialHudStats(gameModeRef.current, startWeaponRef.current);
+    let playerX = currentMap.playerSpawn[0];
+    let playerZ = currentMap.playerSpawn[1];
     let yaw = 0;
     let pitch = 0;
     let swayX = 0;
@@ -390,9 +423,15 @@ export default function Game() {
     let frame = 0;
     let disposed = false;
 
+    // Smooth Spring-Arm 3rd-Person Camera Interpolators
+    let camSideCur = 0.68;
+    let camDistCur = 2.55;
+    let camUpCur = 0.28;
+
     let waveQueue: BotKind[] = [];
     let nextWaveAt = 0;
     let spawnCounter = 6;
+    let weaponSeedSeq = 0;
     let pickupSeq = 1;
     let pickups: PickupData[] = [];
 
@@ -405,25 +444,141 @@ export default function Game() {
     // Pre-allocated scratch vectors & buffers (Zero GC in 60+ FPS hot loop!)
     const direction = new THREE.Vector3();
     const _muzzleOrigin = new THREE.Vector3();
+    const _shotOrigin = new THREE.Vector3();
     const _rayDir = new THREE.Vector3();
     const _rayEnd = new THREE.Vector3();
     const _hitNormal = new THREE.Vector3();
     const _botFrom = new THREE.Vector3();
     const _botTarget = new THREE.Vector3();
     const _botTo = new THREE.Vector3();
+    const _botSpreadTarget = new THREE.Vector3();
+    const _camPivot = new THREE.Vector3();
+    const _camDesired = new THREE.Vector3();
+    const _camRayDir = new THREE.Vector3();
     const radarBotBuffer: RadarEntity[] = [];
     const damageSlotDmg = new Int32Array(8);
     const damageSlotHs = new Uint8Array(8);
     const damageSlotPoints = Array.from({ length: 8 }, () => new THREE.Vector3());
 
     function computeStereoPan(targetX: number, targetZ: number): number {
-      const dx = targetX - camera.position.x;
-      const dz = targetZ - camera.position.z;
+      const dx = targetX - playerX;
+      const dz = targetZ - playerZ;
       const len = Math.hypot(dx, dz);
       if (len < 0.001) return 0;
       const rightX = Math.cos(yaw);
       const rightZ = -Math.sin(yaw);
       return Math.max(-1, Math.min(1, (dx * rightX + dz * rightZ) / len));
+    }
+
+    function syncGameplayCamera(dt: number, snap = false): void {
+      const camMode = settingsRef.current.cameraMode;
+      const dmrScoped = ads && data.weapon === 'dmr';
+
+      if (camMode === 'fps' || dmrScoped) {
+        camera.position.set(playerX, eyeHeight + playerFootY, playerZ);
+        camera.rotation.set(pitch, yaw, 0);
+        return;
+      }
+
+      // In Hero Front view, holding Right-Click ADS glides over the right shoulder for precision aim
+      const effectiveMode: Exclude<CameraPerspective, 'fps'> =
+        camMode === 'tps_front' && ads ? 'tps_right' : camMode;
+
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+
+      if (effectiveMode === 'tps_front') {
+        const fwdX = -Math.sin(yaw);
+        const fwdZ = -Math.cos(yaw);
+        _camPivot.set(playerX, playerFootY + eyeHeight * 0.84, playerZ);
+        const frontDist = 2.42;
+        _camDesired.set(
+          playerX + fwdX * frontDist + rightX * 0.36,
+          Math.max(0.45, _camPivot.y + 0.16 - Math.sin(pitch) * 0.65),
+          playerZ + fwdZ * frontDist + rightZ * 0.36,
+        );
+        _camRayDir.subVectors(_camDesired, _camPivot);
+        const maxDist = _camRayDir.length();
+        let finalDist = maxDist;
+        if (maxDist > 0.05) {
+          _camRayDir.multiplyScalar(1 / maxDist);
+          raycaster.set(_camPivot, _camRayDir);
+          raycaster.far = maxDist;
+          const hit = raycaster.intersectObjects(world.obstacleMeshes, false)[0];
+          if (hit && hit.distance < maxDist) {
+            finalDist = Math.max(0.55, hit.distance - 0.25);
+          }
+        }
+        const bound = currentMap.halfSize - 0.48;
+        camera.position.set(
+          THREE.MathUtils.clamp(_camPivot.x + _camRayDir.x * finalDist, -bound, bound),
+          Math.max(0.38, _camPivot.y + _camRayDir.y * finalDist),
+          THREE.MathUtils.clamp(_camPivot.z + _camRayDir.z * finalDist, -bound, bound),
+        );
+        camera.lookAt(playerX, playerFootY + eyeHeight * 0.82, playerZ);
+        return;
+      }
+
+      const targetSide =
+        effectiveMode === 'tps_right'
+          ? ads
+            ? 0.52
+            : 0.68
+          : effectiveMode === 'tps_left'
+            ? ads
+              ? -0.52
+              : -0.68
+            : ads
+              ? 0.44
+              : 0.0;
+      const targetDist =
+        effectiveMode === 'tps_panoramic' ? (ads ? 2.05 : 3.85) : ads ? 1.48 : 2.52;
+      const targetUp =
+        effectiveMode === 'tps_panoramic' ? (ads ? 0.28 : 0.64) : ads ? 0.16 : 0.26;
+
+      const alpha = snap ? 1 : Math.min(1, dt * 14);
+      camSideCur = THREE.MathUtils.lerp(camSideCur, targetSide, alpha);
+      camDistCur = THREE.MathUtils.lerp(camDistCur, targetDist, alpha);
+      camUpCur = THREE.MathUtils.lerp(camUpCur, targetUp, alpha);
+
+      _camPivot.set(
+        playerX + rightX * camSideCur,
+        playerFootY + eyeHeight * 0.94 + camUpCur,
+        playerZ + rightZ * camSideCur,
+      );
+
+      const cosP = Math.cos(pitch);
+      const lookFwdX = -Math.sin(yaw) * cosP;
+      const lookFwdY = Math.sin(pitch);
+      const lookFwdZ = -Math.cos(yaw) * cosP;
+
+      _camDesired.set(
+        _camPivot.x - lookFwdX * camDistCur,
+        Math.max(0.35, _camPivot.y - lookFwdY * camDistCur),
+        _camPivot.z - lookFwdZ * camDistCur,
+      );
+
+      // Spring-arm wall collision raycast so 3rd-person camera never clips inside cover or walls
+      _camRayDir.subVectors(_camDesired, _camPivot);
+      const wantDist = _camRayDir.length();
+      let safeDist = wantDist;
+      if (wantDist > 0.05) {
+        _camRayDir.multiplyScalar(1 / wantDist);
+        raycaster.set(_camPivot, _camRayDir);
+        raycaster.far = wantDist;
+        const obsHit = raycaster.intersectObjects(world.obstacleMeshes, false)[0];
+        if (obsHit && obsHit.distance < wantDist) {
+          safeDist = Math.max(0.42, obsHit.distance - 0.26);
+        }
+      }
+
+      const bound = currentMap.halfSize - 0.48;
+      camera.position.set(
+        THREE.MathUtils.clamp(_camPivot.x + _camRayDir.x * safeDist, -bound, bound),
+        Math.max(0.35, _camPivot.y + _camRayDir.y * safeDist),
+        THREE.MathUtils.clamp(_camPivot.z + _camRayDir.z * safeDist, -bound, bound),
+      );
+      camera.rotation.set(pitch, yaw, 0);
     }
 
     function publish(immediate = true) {
@@ -487,7 +642,7 @@ export default function Game() {
       data.reloading = false;
       reloadUntil = 0;
       world.setActiveWeaponModel(next);
-      world.syncAdsVisuals(ads, next, state === 'playing');
+      world.syncAdsVisuals(ads, next, state === 'playing', settingsRef.current.cameraMode);
       world.updateWeaponAmmoBar(data.ammo, wSpec.magazine, wSpec.infiniteAmmo);
       sound.playWeaponSwitch();
       publish(true);
@@ -531,6 +686,7 @@ export default function Game() {
     function initBotsForMode(mode: GameMode) {
       pickups = [];
       nextWaveAt = 0;
+      weaponSeedSeq = 0;
       const mapSpawns = currentMap.botSpawns;
       if (mode === 'waves') {
         const rosterKinds = buildWaveRoster(1, 1);
@@ -543,14 +699,14 @@ export default function Game() {
           const b = bots[i];
           if (i < active.length) {
             const p = mapSpawns[i % mapSpawns.length];
-            world.configureBotKind(b, active[i]);
+            world.configureBotKind(b, active[i], weaponSeedSeq++);
             b.group.position.set(p[0], 0, p[1]);
             b.health = b.maxHealth;
             b.dead = false;
             b.group.visible = true;
             b.group.rotation.z = 0;
             b.hitFlash = 0;
-            b.cooldown = 1 + Math.random() * 2.2;
+            b.cooldown = 1 + Math.random() * 2.0;
           } else {
             b.dead = true;
             b.group.visible = false;
@@ -561,26 +717,27 @@ export default function Game() {
         spawnCounter = 6;
         data.wave = 1;
         data.remaining = 6;
+        // Starter roster includes Ronin sword assassin + all ranged archetypes!
         const starterKinds: BotKind[] = [
           'striker',
+          'ronin',
           'rusher',
           'phantom',
           'warden',
-          'striker',
-          mode === 'timeattack' ? 'rusher' : 'heavy',
+          mode === 'timeattack' ? 'ronin' : 'heavy',
         ];
         for (let i = 0; i < bots.length; i++) {
           const b = bots[i];
           if (i < 6) {
             const p = mapSpawns[i % mapSpawns.length];
-            world.configureBotKind(b, starterKinds[i]);
+            world.configureBotKind(b, starterKinds[i], weaponSeedSeq++);
             b.group.position.set(p[0], 0, p[1]);
             b.health = b.maxHealth;
             b.dead = false;
             b.group.visible = true;
             b.group.rotation.z = 0;
             b.hitFlash = 0;
-            b.cooldown = 0.9 + Math.random() * 2.2;
+            b.cooldown = 0.9 + Math.random() * 2.0;
           } else {
             b.dead = true;
             b.group.visible = false;
@@ -594,6 +751,8 @@ export default function Game() {
     function applyMap(nextMapId: MapId) {
       currentMap = world.loadMap(nextMapId);
       if (state !== 'playing') {
+        playerX = currentMap.playerSpawn[0];
+        playerZ = currentMap.playerSpawn[1];
         initBotsForMode(gameModeRef.current);
       }
     }
@@ -625,24 +784,20 @@ export default function Game() {
       inspectTimer = 0;
       swayX = 0;
       swayY = 0;
+      playerX = currentMap.playerSpawn[0];
+      playerZ = currentMap.playerSpawn[1];
       playerFootY = 0;
       verticalVel = 0;
       eyeHeight = STAND_EYE_HEIGHT;
       crouching = false;
       ads = false;
-      weaponRig.visible = true;
-      world.syncAdsVisuals(false, weapon, true);
-      camera.position.set(
-        currentMap.playerSpawn[0],
-        STAND_EYE_HEIGHT,
-        currentMap.playerSpawn[1],
-      );
       yaw = 0;
       pitch = 0;
-      camera.rotation.set(0, 0, 0);
       const wSpec = WEAPONS[weapon];
       world.setActiveWeaponModel(weapon);
+      world.syncAdsVisuals(false, weapon, true, settingsRef.current.cameraMode);
       world.updateWeaponAmmoBar(data.ammo, wSpec.magazine, wSpec.infiniteAmmo);
+      syncGameplayCamera(0.016, true);
       initBotsForMode(mode);
       publish(true);
     }
@@ -656,7 +811,7 @@ export default function Game() {
       mouseDown = false;
       ads = false;
       currentTarget = null;
-      world.syncAdsVisuals(false, data.weapon, false);
+      world.syncAdsVisuals(false, data.weapon, false, settingsRef.current.cameraMode);
       if (document.pointerLockElement) document.exitPointerLock();
       if (cleared) sound.playWaveClear();
       publish(true);
@@ -666,7 +821,8 @@ export default function Game() {
       state = 'playing';
       sound.unlockAudioFromGesture();
       sound.setCombatState(true);
-      world.syncAdsVisuals(ads, data.weapon, true);
+      world.syncAdsVisuals(ads, data.weapon, true, settingsRef.current.cameraMode);
+      syncGameplayCamera(0.016, true);
       setStatus('playing');
       setNotice('');
       timer.reset();
@@ -727,7 +883,7 @@ export default function Game() {
         setStatus('paused');
         mouseDown = false;
         ads = false;
-        world.syncAdsVisuals(false, data.weapon, true);
+        world.syncAdsVisuals(false, data.weapon, true, settingsRef.current.cameraMode);
         keys.clear();
         touchBridgeRef.current.moveX = 0;
         touchBridgeRef.current.moveY = 0;
@@ -798,9 +954,6 @@ export default function Game() {
       }
     }
 
-    /**
-     * Fast 2D ray-cylinder pre-filter: skips multi-mesh raycasting for any bot not near the bullet ray!
-     */
     function findClosestBotHit(
       origin: THREE.Vector3,
       dir: THREE.Vector3,
@@ -823,7 +976,7 @@ export default function Game() {
           if (tProj < -1.0 || tProj * Math.sqrt(horizSq) > maxRange + 1.2) continue;
           const perpX = bx - dx * tProj;
           const perpZ = bz - dz * tProj;
-          const maxRad = 1.15 * BOT_SPECS[b.kind].scale;
+          const maxRad = 1.18 * BOT_SPECS[b.kind].scale;
           if (perpX * perpX + perpZ * perpZ > maxRad * maxRad) continue;
         }
         const hits = raycaster.intersectObjects(b.hitboxMeshes, false);
@@ -859,6 +1012,9 @@ export default function Game() {
 
       world.triggerWeaponAction(spec.id);
 
+      const camMode = settingsRef.current.cameraMode;
+      const isThirdPerson = camMode !== 'fps' && !(ads && spec.id === 'dmr');
+
       recoil = Math.min(
         1.35,
         recoil +
@@ -872,7 +1028,7 @@ export default function Game() {
       );
       world.triggerMuzzleFlash(spec.tracerColor, ads);
       if (spec.id !== 'plasma') {
-        world.spawnShellCasing();
+        world.spawnShellCasing(isThirdPerson, yaw);
       }
       world.updateWeaponAmmoBar(data.ammo, spec.magazine, spec.infiniteAmmo);
       sound.playShot(spec.id);
@@ -881,7 +1037,9 @@ export default function Game() {
       const shotPitch = pitch;
       const rays = computePelletDirections(shotYaw, shotPitch, spec, ads, shotIndex++);
 
-      if (ads && spec.id === 'dmr') {
+      if (isThirdPerson) {
+        world.getThirdPersonMuzzleWorldPos(_muzzleOrigin);
+      } else if (ads && spec.id === 'dmr') {
         _muzzleOrigin.set(0.08, -0.14, -0.5);
         camera.localToWorld(_muzzleOrigin);
       } else {
@@ -889,8 +1047,15 @@ export default function Game() {
         weaponRig.localToWorld(_muzzleOrigin);
       }
 
+      // In Hero Front hipfire, bullets originate from the character's chest/eye line forward;
+      // in FPS & Over-Shoulder TPS, bullets converge straight down the camera crosshair!
+      if (camMode === 'tps_front' && !ads) {
+        _shotOrigin.set(playerX, playerFootY + eyeHeight * 0.9, playerZ);
+      } else {
+        _shotOrigin.copy(camera.position);
+      }
+
       pitch = THREE.MathUtils.clamp(pitch + spec.recoilKick * (ads ? 0.55 : 1), -1.32, 1.32);
-      camera.rotation.set(pitch, yaw, 0);
 
       let landedAny = false;
       let landedHeadshot = false;
@@ -902,10 +1067,10 @@ export default function Game() {
       for (let rIdx = 0; rIdx < rays.length; rIdx++) {
         const dirArr = rays[rIdx];
         _rayDir.set(dirArr[0], dirArr[1], dirArr[2]);
-        raycaster.set(camera.position, _rayDir);
+        raycaster.set(_shotOrigin, _rayDir);
         raycaster.far = spec.maxRange;
 
-        const validBotHit = findClosestBotHit(camera.position, _rayDir, spec.maxRange);
+        const validBotHit = findClosestBotHit(_shotOrigin, _rayDir, spec.maxRange);
         const obstacleHit = raycaster.intersectObjects(world.obstacleMeshes, false)[0];
         const blocked = Boolean(
           validBotHit &&
@@ -969,14 +1134,15 @@ export default function Game() {
           world.updateBotHealthBar(bot);
         } else if (obstacleHit) {
           if (obstacleHit.face) {
-            _hitNormal.copy(obstacleHit.face.normal).transformDirection(obstacleHit.object.matrixWorld);
+            _hitNormal
+              .copy(obstacleHit.face.normal)
+              .transformDirection(obstacleHit.object.matrixWorld);
             world.spawnImpact(obstacleHit.point, spec.tracerColor, 4, _hitNormal);
           } else {
             world.spawnImpact(obstacleHit.point, spec.tracerColor, 4);
           }
         }
 
-        // HELIOS-PLASMA Thermonuclear AoE Splash Shockwave!
         if (spec.splashRadius > 0 && (validBotHit || obstacleHit)) {
           world.spawnPlasmaBlast(endPoint, spec.splashRadius, spec.tracerColor);
           const directBotIdx =
@@ -1042,10 +1208,9 @@ export default function Game() {
       if (state !== 'playing') return;
       const sens = 0.0022 * settingsRef.current.sensitivity * (ads ? 0.58 : 1);
       yaw -= dx * sens;
-      pitch = THREE.MathUtils.clamp(pitch - dy * sens, -1.32, 1.32);
+      pitch = THREE.MathUtils.clamp(pitch - dy * sens, -1.25, 1.25);
       swayX = THREE.MathUtils.clamp(swayX - dx * 0.00028, -0.045, 0.045);
       swayY = THREE.MathUtils.clamp(swayY + dy * 0.00028, -0.035, 0.035);
-      camera.rotation.set(pitch, yaw, 0);
     }
 
     function onLockChange() {
@@ -1057,7 +1222,7 @@ export default function Game() {
         setStatus('paused');
         mouseDown = false;
         ads = false;
-        world.syncAdsVisuals(false, data.weapon, true);
+        world.syncAdsVisuals(false, data.weapon, true, settingsRef.current.cameraMode);
         keys.clear();
       }
     }
@@ -1077,7 +1242,7 @@ export default function Game() {
       } else if (e.button === 2) {
         inspectTimer = 0;
         ads = true;
-        world.syncAdsVisuals(true, data.weapon, true);
+        world.syncAdsVisuals(true, data.weapon, true, settingsRef.current.cameraMode);
         publish(true);
       }
     }
@@ -1088,7 +1253,12 @@ export default function Game() {
         triggerReleased = true;
       } else if (e.button === 2) {
         ads = false;
-        world.syncAdsVisuals(false, data.weapon, state === 'playing');
+        world.syncAdsVisuals(
+          false,
+          data.weapon,
+          state === 'playing',
+          settingsRef.current.cameraMode,
+        );
         publish(true);
       }
     }
@@ -1108,6 +1278,13 @@ export default function Game() {
     function onKeyDown(e: KeyboardEvent) {
       sound.unlockAudioFromGesture();
       if (passcodeOpenRef.current) return;
+      if (e.code === 'KeyV' && !e.repeat) {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+          handleCycleCameraMode();
+          return;
+        }
+      }
       if (state !== 'playing') return;
       if (
         [
@@ -1158,7 +1335,12 @@ export default function Game() {
       keys.clear();
       mouseDown = false;
       ads = false;
-      world.syncAdsVisuals(false, data.weapon, state === 'playing');
+      world.syncAdsVisuals(
+        false,
+        data.weapon,
+        state === 'playing',
+        settingsRef.current.cameraMode,
+      );
     }
 
     function onResize() {
@@ -1200,6 +1382,13 @@ export default function Game() {
       heal,
       jump,
       inspect: triggerInspect,
+      cycleCamera: handleCycleCameraMode,
+      syncCameraMode: mode => {
+        world.syncAdsVisuals(ads, data.weapon, state === 'playing', mode);
+        if (state === 'playing' || state === 'paused') {
+          syncGameplayCamera(0.016, false);
+        }
+      },
       toggleCrouch: () => {
         crouching = !crouching;
         publish(true);
@@ -1207,7 +1396,12 @@ export default function Game() {
       toggleAds: () => {
         ads = !ads;
         if (ads) inspectTimer = 0;
-        world.syncAdsVisuals(ads, data.weapon, state === 'playing');
+        world.syncAdsVisuals(
+          ads,
+          data.weapon,
+          state === 'playing',
+          settingsRef.current.cameraMode,
+        );
         publish(true);
       },
       setFire: down => {
@@ -1274,7 +1468,6 @@ export default function Game() {
           shoot(elapsed);
         }
 
-        // Vertical jump & crouch smoothing
         const targetEye = crouching ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT;
         eyeHeight = THREE.MathUtils.lerp(eyeHeight, targetEye, Math.min(1, dt * 12));
 
@@ -1286,16 +1479,13 @@ export default function Game() {
             verticalVel = 0;
           }
         }
-        camera.position.y = eyeHeight + playerFootY;
 
-        // Smooth FOV & ADS optical zoom
         const targetFov = settingsRef.current.fov * (ads ? activeSpec.adsZoom : 1);
         if (Math.abs(camera.fov - targetFov) > 0.05) {
           camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(1, dt * 15));
           camera.updateProjectionMatrix();
         }
 
-        // Horizontal movement (SMGs enjoy faster ADS strafe speed via adsMoveMult!)
         const keyFwd =
           Number(keys.has('KeyW') || keys.has('ArrowUp')) -
           Number(keys.has('KeyS') || keys.has('ArrowDown'));
@@ -1325,26 +1515,26 @@ export default function Game() {
         let movedDist = 0;
         if (
           !collides(
-            camera.position.x + dx,
-            camera.position.z,
+            playerX + dx,
+            playerZ,
             0.45,
             currentMap.coverBlocks,
             currentMap.halfSize,
           )
         ) {
-          camera.position.x += dx;
+          playerX += dx;
           movedDist += Math.abs(dx);
         }
         if (
           !collides(
-            camera.position.x,
-            camera.position.z + dz,
+            playerX,
+            playerZ + dz,
             0.45,
             currentMap.coverBlocks,
             currentMap.halfSize,
           )
         ) {
-          camera.position.z += dz;
+          playerZ += dz;
           movedDist += Math.abs(dz);
         }
 
@@ -1357,7 +1547,6 @@ export default function Game() {
           }
         }
 
-        // Precision ADS Sight Alignment + Mouse Sway + [F] 3D Weapon Inspect!
         recoil = Math.max(0, recoil - dt * 7.2);
         swayX = THREE.MathUtils.lerp(swayX, 0, Math.min(1, dt * 10));
         swayY = THREE.MathUtils.lerp(swayY, 0, Math.min(1, dt * 10));
@@ -1366,51 +1555,75 @@ export default function Game() {
         }
         const inspectWave = inspectTimer > 0 ? Math.sin((inspectTimer / 1.65) * Math.PI) : 0;
 
-        world.syncAdsVisuals(ads, data.weapon, true);
+        const camMode = settingsRef.current.cameraMode;
+        world.syncAdsVisuals(ads, data.weapon, true, camMode);
+        world.updatePlayerAvatar({
+          x: playerX,
+          footY: playerFootY,
+          z: playerZ,
+          yaw,
+          pitch,
+          moveForward: normFwd,
+          moveStrafe: normStrafe,
+          sprinting,
+          crouching,
+          airborne: playerFootY > 0.06,
+          ads,
+          reloading: data.reloading,
+          recoil,
+          inspectWave,
+          cameraMode: camMode,
+          inLobbyShowcase: false,
+          elapsedSec: elapsed,
+          dt,
+        });
+        syncGameplayCamera(dt, false);
 
-        const targetRigX = (ads ? 0.0 : 0.36 - inspectWave * 0.17) + (ads ? 0 : swayX);
-        const targetRigY =
-          (ads ? -0.242 : -0.38 + inspectWave * 0.085) -
-          recoil * (ads ? 0.014 : 0.052) +
-          (ads ? 0 : swayY) +
-          (mag > 0.1 && playerFootY <= 0.02
-            ? Math.sin(elapsed * (sprinting ? 13 : 9.5)) * (ads ? 0.0025 : 0.011)
-            : 0) -
-          (data.reloading ? 0.16 : 0);
-        const targetRigZ =
-          (ads ? -0.47 : -0.76 + inspectWave * 0.07) + recoil * (ads ? 0.045 : 0.095);
+        if (camMode === 'fps') {
+          const targetRigX = (ads ? 0.0 : 0.36 - inspectWave * 0.17) + (ads ? 0 : swayX);
+          const targetRigY =
+            (ads ? -0.242 : -0.38 + inspectWave * 0.085) -
+            recoil * (ads ? 0.014 : 0.052) +
+            (ads ? 0 : swayY) +
+            (mag > 0.1 && playerFootY <= 0.02
+              ? Math.sin(elapsed * (sprinting ? 13 : 9.5)) * (ads ? 0.0025 : 0.011)
+              : 0) -
+            (data.reloading ? 0.16 : 0);
+          const targetRigZ =
+            (ads ? -0.47 : -0.76 + inspectWave * 0.07) + recoil * (ads ? 0.045 : 0.095);
 
-        weaponRig.position.x = THREE.MathUtils.lerp(weaponRig.position.x, targetRigX, dt * 16);
-        weaponRig.position.y = THREE.MathUtils.lerp(weaponRig.position.y, targetRigY, dt * 17);
-        weaponRig.position.z = THREE.MathUtils.lerp(weaponRig.position.z, targetRigZ, dt * 17);
-        weaponRig.rotation.y = THREE.MathUtils.lerp(
-          weaponRig.rotation.y,
-          ads ? 0 : -0.05 + inspectWave * 0.62,
-          dt * 12,
-        );
-        weaponRig.rotation.z = THREE.MathUtils.lerp(
-          weaponRig.rotation.z,
-          data.reloading
-            ? -0.44
-            : inspectWave > 0.01
-              ? inspectWave * 0.42
-              : normStrafe * (ads ? -0.008 : -0.032) - (ads ? 0 : 0.02),
-          dt * 9,
-        );
-        weaponRig.rotation.x = THREE.MathUtils.lerp(
-          weaponRig.rotation.x,
-          data.reloading
-            ? -0.26
-            : ads
-              ? recoil * 0.01
-              : -0.02 + recoil * 0.075 + inspectWave * 0.16,
-          dt * 9,
-        );
+          weaponRig.position.x = THREE.MathUtils.lerp(weaponRig.position.x, targetRigX, dt * 16);
+          weaponRig.position.y = THREE.MathUtils.lerp(weaponRig.position.y, targetRigY, dt * 17);
+          weaponRig.position.z = THREE.MathUtils.lerp(weaponRig.position.z, targetRigZ, dt * 17);
+          weaponRig.rotation.y = THREE.MathUtils.lerp(
+            weaponRig.rotation.y,
+            ads ? 0 : -0.05 + inspectWave * 0.62,
+            dt * 12,
+          );
+          weaponRig.rotation.z = THREE.MathUtils.lerp(
+            weaponRig.rotation.z,
+            data.reloading
+              ? -0.44
+              : inspectWave > 0.01
+                ? inspectWave * 0.42
+                : normStrafe * (ads ? -0.008 : -0.032) - (ads ? 0 : 0.02),
+            dt * 9,
+          );
+          weaponRig.rotation.x = THREE.MathUtils.lerp(
+            weaponRig.rotation.x,
+            data.reloading
+              ? -0.26
+              : ads
+                ? recoil * 0.01
+                : -0.02 + recoil * 0.075 + inspectWave * 0.16,
+            dt * 9,
+          );
+        }
 
         // Supply Pickup collection
         for (let i = pickups.length - 1; i >= 0; i--) {
           const p = pickups[i];
-          if (Math.hypot(camera.position.x - p.x, camera.position.z - p.z) <= 1.7) {
+          if (Math.hypot(playerX - p.x, playerZ - p.z) <= 1.7) {
             pickups.splice(i, 1);
             if (p.kind === 'medkit') {
               if (data.medkits < 5) data.medkits++;
@@ -1436,7 +1649,7 @@ export default function Game() {
         }
         world.syncPickups(pickups, elapsed);
 
-        // Wave progression check (Zero-allocation loop)
+        // Wave progression check
         if (data.mode === 'waves') {
           let aliveCount = 0;
           for (let i = 0; i < bots.length; i++) {
@@ -1465,13 +1678,13 @@ export default function Game() {
                 const b = bots[idx];
                 if (idx < active.length) {
                   const spot = respawns[(idx + data.wave) % respawns.length];
-                  world.configureBotKind(b, active[idx]);
+                  world.configureBotKind(b, active[idx], weaponSeedSeq++);
                   b.group.position.set(spot[0], 0, spot[1]);
                   b.health = b.maxHealth;
                   b.dead = false;
                   b.group.visible = true;
                   b.group.rotation.z = 0;
-                  b.cooldown = 1.5 + Math.random();
+                  b.cooldown = 1.4 + Math.random();
                 } else {
                   b.dead = true;
                   b.group.visible = false;
@@ -1508,51 +1721,70 @@ export default function Game() {
                 nextKind = pickEndlessBotKind(spawnCounter++);
               }
               const spot = respawns[(i + spawnCounter) % respawns.length];
-              world.configureBotKind(bot, nextKind);
+              world.configureBotKind(bot, nextKind, weaponSeedSeq++);
               bot.group.position.set(spot[0], 0, spot[1]);
               bot.health = bot.maxHealth;
               bot.dead = false;
               bot.group.visible = true;
               bot.group.rotation.z = 0;
-              bot.cooldown = data.mode === 'timeattack' ? 1.2 : 1.7;
+              bot.cooldown = data.mode === 'timeattack' ? 1.15 : 1.6;
             }
             continue;
           }
 
           const botSpec = BOT_SPECS[bot.kind];
+          const wepTune = BOT_WEAPON_TUNING[bot.loadout];
+
           if (bot.hitFlash > 0) {
             bot.hitFlash = Math.max(0, bot.hitFlash - dt);
           }
           world.setBotHitFlashVisual(bot, bot.hitFlash > 0);
 
-          direction.set(
-            camera.position.x - bot.group.position.x,
-            0,
-            camera.position.z - bot.group.position.z,
-          );
+          direction.set(playerX - bot.group.position.x, 0, playerZ - bot.group.position.z);
           const dist = direction.length();
           bot.group.rotation.y = Math.atan2(direction.x, direction.z);
 
-          const limbAmp = dist > botSpec.stopDistance ? 0.36 : 0.06;
+          const isMoving = dist > botSpec.stopDistance;
+          const limbAmp = isMoving ? (botSpec.isMelee ? 0.56 : 0.36) : 0.06;
+          const limbFreq = botSpec.isMelee ? 10.5 : 7.8;
           for (let lIdx = 0; lIdx < bot.limbs.length; lIdx++) {
             bot.limbs[lIdx].rotation.x =
-              Math.sin(elapsed * 7.8 + bot.phase + (lIdx % 2 ? Math.PI : 0)) * limbAmp;
+              Math.sin(elapsed * limbFreq + bot.phase + (lIdx % 2 ? Math.PI : 0)) * limbAmp;
           }
 
-          if (dist > botSpec.stopDistance) {
+          // Ronin Katana Melee Stance & Diagonal Slash Animation!
+          if (bot.slashAnim > 0) {
+            bot.slashAnim = Math.max(0, bot.slashAnim - dt * 4.2);
+            const swing = 1 - bot.slashAnim;
+            bot.rightArmPivot.rotation.set(
+              -2.15 + swing * 1.85,
+              -0.35 + swing * 0.8,
+              -0.55 + swing * 1.15,
+            );
+            bot.torsoGroup.rotation.y = (0.45 - swing * 0.9) * (bot.index % 2 === 0 ? 1 : -1);
+          } else if (botSpec.isMelee) {
+            bot.rightArmPivot.rotation.set(-0.55, 0.18, -0.34);
+            bot.torsoGroup.rotation.y = 0;
+          }
+
+          if (isMoving) {
             const [vx, vz] = steerTowardTarget(
               bot.group.position.x,
               bot.group.position.z,
-              camera.position.x,
-              camera.position.z,
+              playerX,
+              playerZ,
               0.6,
               i % 2 === 0 ? 1 : -1,
               currentMap.coverBlocks,
               currentMap.halfSize,
             );
+            // Ronin weaves evasively while sprinting in with Katana!
+            const weave = botSpec.isMelee ? Math.sin(elapsed * 5.6 + bot.phase) * 0.32 : 0;
+            const perpX = -vz * weave;
+            const perpZ = vx * weave;
             const step = bot.speed * diff.speedMult * dt;
-            const nx = bot.group.position.x + vx * step;
-            const nz = bot.group.position.z + vz * step;
+            const nx = bot.group.position.x + (vx + perpX) * step;
+            const nz = bot.group.position.z + (vz + perpZ) * step;
             if (
               !collides(
                 nx,
@@ -1575,7 +1807,7 @@ export default function Game() {
             ) {
               bot.group.position.z = nz;
             }
-          } else {
+          } else if (!botSpec.isMelee) {
             const strafeSpeed = bot.kind === 'phantom' ? 1.15 : 0.52;
             const strafeX =
               bot.group.position.x + Math.cos(elapsed * 1.7 + bot.phase) * dt * strafeSpeed;
@@ -1593,15 +1825,23 @@ export default function Game() {
           }
 
           bot.cooldown -= dt;
-          if (dist < botSpec.fireRange && bot.cooldown <= 0) {
+          const effectiveRange = botSpec.isMelee
+            ? botSpec.fireRange
+            : botSpec.fireRange * wepTune.rangeMult;
+
+          if (dist <= effectiveRange && bot.cooldown <= 0) {
             bot.cooldown =
-              (botSpec.cooldownBase + Math.random() * botSpec.cooldownJitter) * diff.cooldownMult;
+              (botSpec.cooldownBase + Math.random() * botSpec.cooldownJitter) *
+              wepTune.cooldownMult *
+              diff.cooldownMult;
+
             _botFrom.set(
               bot.group.position.x,
-              bot.group.position.y + 1.5 * botSpec.scale,
+              bot.group.position.y + 1.48 * botSpec.scale,
               bot.group.position.z,
             );
-            _botTarget.set(camera.position.x, camera.position.y - 0.1, camera.position.z);
+            // Bots always target center body (never head — strictly NON-CRITICAL!)
+            _botTarget.set(playerX, playerFootY + eyeHeight - 0.28, playerZ);
             _botTo.subVectors(_botTarget, _botFrom);
             const distance = _botTo.length();
             _botTo.multiplyScalar(1 / Math.max(1e-4, distance));
@@ -1612,14 +1852,37 @@ export default function Game() {
 
             if (!blocked) {
               const pan = computeStereoPan(bot.group.position.x, bot.group.position.z);
-              sound.playEnemyShot(bot.kind, pan);
-              world.spawnTracer(_botFrom, _botTarget, botSpec.glowColor);
-              const dmg = Math.max(1, Math.round(botSpec.damage * diff.damageMult));
+              sound.playEnemyAttack(bot.loadout, pan);
+
+              if (bot.loadout === 'katana') {
+                world.triggerBotSlash(bot);
+              } else {
+                const pCount = wepTune.pellets;
+                for (let pIdx = 0; pIdx < pCount; pIdx++) {
+                  const spreadAmt = pCount > 1 ? 0.45 : 0.1;
+                  _botSpreadTarget.set(
+                    _botTarget.x + (Math.random() - 0.5) * spreadAmt,
+                    _botTarget.y + (Math.random() - 0.5) * (spreadAmt * 0.6),
+                    _botTarget.z + (Math.random() - 0.5) * spreadAmt,
+                  );
+                  world.spawnTracer(_botFrom, _botSpreadTarget, wepTune.tracerColor);
+                }
+                if (bot.loadout === 'plasma') {
+                  world.spawnImpact(_botTarget, wepTune.tracerColor, 6);
+                }
+              }
+
+              // Strictly NON-CRITICAL bot attack damage (isCritical === false, capped <= 18)
+              const { damage: dmg } = computeBotAttackDamage(
+                bot.kind,
+                bot.loadout,
+                difficultyRef.current,
+              );
               data.health = Math.max(0, data.health - dmg);
 
               const worldBearing = Math.atan2(
-                bot.group.position.x - camera.position.x,
-                -(bot.group.position.z - camera.position.z),
+                bot.group.position.x - playerX,
+                -(bot.group.position.z - playerZ),
               );
               const relDeg = ((worldBearing + yaw) * 180) / Math.PI;
               flashHurt(relDeg);
@@ -1648,8 +1911,8 @@ export default function Game() {
           }
           renderRadar(
             radarCanvasRef.current,
-            camera.position.x,
-            camera.position.z,
+            playerX,
+            playerZ,
             yaw,
             radarBotBuffer,
             pickups,
@@ -1662,9 +1925,19 @@ export default function Game() {
 
         if (elapsed - lastUi > 0.1) {
           lastUi = elapsed;
-          raycaster.setFromCamera(centerNdc, camera);
+          const targetRayOrigin =
+            settingsRef.current.cameraMode === 'tps_front' && !ads
+              ? _shotOrigin.set(playerX, playerFootY + eyeHeight * 0.9, playerZ)
+              : camera.position;
+          if (settingsRef.current.cameraMode === 'tps_front' && !ads) {
+            const cosP = Math.cos(pitch);
+            _rayDir.set(-Math.sin(yaw) * cosP, Math.sin(pitch), -Math.cos(yaw) * cosP);
+            raycaster.set(targetRayOrigin, _rayDir);
+          } else {
+            raycaster.setFromCamera(centerNdc, camera);
+          }
           raycaster.far = 75;
-          const firstBotHit = findClosestBotHit(camera.position, raycaster.ray.direction, 75);
+          const firstBotHit = findClosestBotHit(targetRayOrigin, raycaster.ray.direction, 75);
           let targetedBotIndex = -1;
           if (firstBotHit) {
             const obs = raycaster.intersectObjects(world.obstacleMeshes, false)[0];
@@ -1672,9 +1945,10 @@ export default function Game() {
               const idx = firstBotHit.object.userData.botIndex as number;
               const b = bots[idx];
               const bSpec = BOT_SPECS[b.kind];
+              const bWep = BOT_WEAPON_TUNING[b.loadout].code;
               targetedBotIndex = idx;
               currentTarget = {
-                label: bSpec.label,
+                label: `${bSpec.label} · ${bWep}`,
                 hpPercent: Math.max(1, Math.round((b.health / b.maxHealth) * 100)),
                 distanceMeters: Math.max(1, Math.round(firstBotHit.distance)),
                 color: bSpec.glowColor,
@@ -1694,15 +1968,71 @@ export default function Game() {
           publish(true);
         }
       } else if (state === 'ready') {
+        // Lobby 3D Hero Character Showcase: admire your 3D Agent from any of the 5 perspectives!
         weaponRig.visible = false;
-        const orbitAngle = nowSec * 0.12;
-        const orbitRadius = Math.min(22, currentMap.halfSize * 0.72);
+        const heroX = currentMap.playerSpawn[0];
+        const heroZ = currentMap.playerSpawn[1];
+        const outwardAngle = Math.atan2(-heroX, -heroZ);
+        // Hero faces outward so camera looking from edge toward Hero also frames the 3D Arena behind!
+        const heroYaw = outwardAngle + Math.PI + Math.sin(nowSec * 0.45) * 0.14;
+
+        world.updatePlayerAvatar({
+          x: heroX,
+          footY: 0,
+          z: heroZ,
+          yaw: heroYaw,
+          pitch: 0.04,
+          moveForward: 0,
+          moveStrafe: 0,
+          sprinting: false,
+          crouching: false,
+          airborne: false,
+          ads: false,
+          reloading: false,
+          recoil: 0,
+          inspectWave: 0.12 + Math.sin(nowSec * 1.4) * 0.08,
+          cameraMode: settingsRef.current.cameraMode,
+          inLobbyShowcase: true,
+          elapsedSec: nowSec,
+          dt,
+        });
+
+        const lobbyCam = settingsRef.current.cameraMode;
+        const fwdX = -Math.sin(heroYaw);
+        const fwdZ = -Math.cos(heroYaw);
+        const rightX = Math.cos(heroYaw);
+        const rightZ = -Math.sin(heroYaw);
+
+        let camX = heroX + fwdX * 2.85 + rightX * 0.25;
+        let camY = 1.52;
+        let camZ = heroZ + fwdZ * 2.85 + rightZ * 0.25;
+
+        if (lobbyCam === 'tps_right') {
+          camX = heroX - fwdX * 2.4 + rightX * 0.85;
+          camY = 1.68;
+          camZ = heroZ - fwdZ * 2.4 + rightZ * 0.85;
+        } else if (lobbyCam === 'tps_left') {
+          camX = heroX - fwdX * 2.4 - rightX * 0.85;
+          camY = 1.68;
+          camZ = heroZ - fwdZ * 2.4 - rightZ * 0.85;
+        } else if (lobbyCam === 'tps_panoramic') {
+          const spin = nowSec * 0.35;
+          camX = heroX + Math.sin(spin) * 3.8;
+          camY = 2.15;
+          camZ = heroZ + Math.cos(spin) * 3.8;
+        } else if (lobbyCam === 'fps') {
+          camX = heroX + fwdX * 1.75 + rightX * 0.45;
+          camY = 1.62;
+          camZ = heroZ + fwdZ * 1.75 + rightZ * 0.45;
+        }
+
+        const bound = currentMap.halfSize - 0.8;
         camera.position.set(
-          Math.sin(orbitAngle) * orbitRadius,
-          7.2 + Math.sin(nowSec * 0.35) * 0.6,
-          Math.cos(orbitAngle) * orbitRadius,
+          THREE.MathUtils.clamp(camX, -bound, bound),
+          camY,
+          THREE.MathUtils.clamp(camZ, -bound, bound),
         );
-        camera.lookAt(0, 1.6, -2);
+        camera.lookAt(heroX, 1.32, heroZ);
       }
 
       world.renderFrame();
@@ -1736,7 +2066,15 @@ export default function Game() {
       if (hurtTimer.current) clearTimeout(hurtTimer.current);
       if (bannerTimer.current) clearTimeout(bannerTimer.current);
     };
-  }, [flashHit, flashHurt, openPasscodeModal, pushKillFeed, saveScore, showBanner]);
+  }, [
+    flashHit,
+    flashHurt,
+    handleCycleCameraMode,
+    openPasscodeModal,
+    pushKillFeed,
+    saveScore,
+    showBanner,
+  ]);
 
   useEffect(() => {
     if ('serviceWorker' in navigator && process.env.NODE_ENV === 'production') {
@@ -1786,6 +2124,7 @@ export default function Game() {
   }
 
   const activeMap = ARENA_MAPS[settings.mapId] ?? ARENA_MAPS.sector07;
+  const activeCamSpec = CAMERA_PERSPECTIVES[settings.cameraMode];
   const inspectedWeapon = WEAPONS[startWeapon];
   const accuracy = stats.shots ? Math.round((stats.hits / stats.shots) * 100) : 0;
   const earnedXp = useMemo(
@@ -1817,9 +2156,9 @@ export default function Game() {
           <div>
             <div className="brand-name">
               AIM<span>FORGE</span>
-              <i>6.0</i>
+              <i>7.0</i>
             </div>
-            <div className="brand-sub">7 VŨ KHÍ 3D · 5 CHỦNG ĐỊCH · ÂM THANH 3D</div>
+            <div className="brand-sub">5 GÓC NHÌN 3D · RONIN KIẾM · 6 SÚNG BOT</div>
           </div>
         </div>
 
@@ -1850,14 +2189,14 @@ export default function Game() {
             <Crosshair size={13} /> KHO SÚNG (7) · {inspectedWeapon.code}
           </button>
           <span className="top-divider" />
-          <span className="quality-tag">
-            <Sparkles size={12} />{' '}
-            {settings.quality === 'ultra'
-              ? 'INSTANCED HDR'
-              : settings.quality === 'high'
-                ? 'CAO CẤP'
-                : 'SIÊU MƯỢT'}
-          </span>
+          <button
+            type="button"
+            className="theme-pill-btn cam-pill-btn"
+            onClick={handleCycleCameraMode}
+            title="Đổi góc nhìn nhân vật 3D (Phím tắt [V])"
+          >
+            <Camera size={13} /> [V] {activeCamSpec.shortLabel}
+          </button>
         </div>
 
         <div className="top-actions">
@@ -1883,9 +2222,13 @@ export default function Game() {
               });
             }}
           >
-            {settings.muted || settings.volume <= 0.02 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+            {settings.muted || settings.volume <= 0.02 ? (
+              <VolumeX size={17} />
+            ) : (
+              <Volume2 size={17} />
+            )}
           </button>
-          <button title="Đồ hoạ, Âm thanh & Điều khiển" onClick={() => setSettingsOpen(true)}>
+          <button title="Góc nhìn, Đồ hoạ & Điều khiển" onClick={() => setSettingsOpen(true)}>
             <Sliders size={17} />
           </button>
           <button
@@ -1924,12 +2267,14 @@ export default function Game() {
             killFeed={killFeed}
             radarCanvasRef={radarCanvasRef}
             onSelectWeapon={w => gameRef.current?.selectWeapon(w)}
+            onCycleCamera={handleCycleCameraMode}
           />
           {settings.touchControls && (
             <TouchControls
               bridgeRef={touchBridgeRef}
               ads={stats.ads}
               crouching={stats.crouching}
+              cameraShortLabel={activeCamSpec.badge}
               onLook={(dx, dy) => gameRef.current?.look(dx, dy)}
               onFireChange={down => gameRef.current?.setFire(down)}
               onToggleAds={() => gameRef.current?.toggleAds()}
@@ -1937,6 +2282,7 @@ export default function Game() {
               onJump={() => gameRef.current?.jump()}
               onToggleCrouch={() => gameRef.current?.toggleCrouch()}
               onHeal={() => gameRef.current?.heal()}
+              onCycleCamera={handleCycleCameraMode}
               onPause={() => gameRef.current?.pause()}
             />
           )}
@@ -1947,7 +2293,7 @@ export default function Game() {
       {status !== 'playing' && (
         <div className="command-overlay">
           <div className="command-grid">
-            {/* Left Column: Mission Control, Map Selector & Launch */}
+            {/* Left Column: Mission Control, Map & Camera Perspective Selector & Launch */}
             <div className="mission-deck">
               <div className="eyebrow">
                 <span className="eyebrow-line" />
@@ -1957,7 +2303,7 @@ export default function Game() {
                     : 'BÁO CÁO SAU TRẬN ĐẤU'
                   : status === 'paused'
                     ? 'TẠM DỪNG MÔ PHỎNG'
-                    : 'KHO SÚNG 7 VŨ KHÍ · NHÂN VẬT 3D MỚI · ÂM THANH 3D'}
+                    : '5 GÓC NHÌN NHÂN VẬT 3D · BOT KIẾM RONIN · 6 SÚNG BOT'}
               </div>
 
               <h1>
@@ -2032,6 +2378,29 @@ export default function Game() {
                 </div>
               </div>
 
+              {/* 5-Perspective 3D Character Camera Switcher Strip */}
+              <div className="lobby-cam-bar">
+                <span className="lcb-label">
+                  <Camera size={12} /> GÓC NHÌN [V]
+                </span>
+                <div className="lcb-pills">
+                  {CAMERA_PERSPECTIVE_ORDER.map(camId => {
+                    const c = CAMERA_PERSPECTIVES[camId];
+                    return (
+                      <button
+                        key={camId}
+                        type="button"
+                        className={settings.cameraMode === camId ? 'active' : ''}
+                        onClick={() => handleSelectCameraMode(camId)}
+                        title={c.description}
+                      >
+                        {c.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* 3 Offline Game Modes */}
               <div className="mode-cards-grid">
                 {(
@@ -2039,7 +2408,7 @@ export default function Game() {
                     {
                       id: 'waves',
                       title: 'CHIẾN DỊCH WAVE',
-                      sub: '5 chủng địch 3D & Boss Titan',
+                      sub: '6 chủng địch 3D · Ronin Kiếm & Titan',
                       Icon: Layers,
                     },
                     {
@@ -2051,7 +2420,7 @@ export default function Game() {
                     {
                       id: 'endless',
                       title: 'HUẤN LUYỆN TỰ DO',
-                      sub: 'Không giới hạn thời gian · Thử 7 súng',
+                      sub: 'Không giới hạn thời gian · Thử 5 góc nhìn',
                       Icon: InfinityIcon,
                     },
                   ] as const
@@ -2136,9 +2505,9 @@ export default function Game() {
                     soundRef.current?.playUiClick();
                     setArmoryOpen(true);
                   }}
-                  title="Mở Kho Súng 7 Vũ Khí & Nhân Vật Đặc Vụ"
+                  title="Mở Kho Súng 7 Vũ Khí, 4 Bộ Giáp & 5 Góc Nhìn 3D"
                 >
-                  <Crosshair size={16} /> KHO SÚNG
+                  <Crosshair size={16} /> NHÂN VẬT &amp; SÚNG
                 </button>
                 <button
                   type="button"
@@ -2153,7 +2522,7 @@ export default function Game() {
                   type="button"
                   className="square-btn"
                   onClick={() => setSettingsOpen(true)}
-                  title="Cài đặt Đồ hoạ, Âm thanh & Tâm ngắm"
+                  title="Cài đặt Góc nhìn, Đồ hoạ, Âm thanh & Tâm ngắm"
                 >
                   <Sliders size={18} />
                 </button>
@@ -2169,7 +2538,7 @@ export default function Game() {
 
               <div className="deck-links">
                 <span className="offline-ready">
-                  <i /> 100% OFFLINE · INSTANCED GPU · ZERO-GC ENGINE
+                  <i /> 5 GÓC NHÌN [V] · ĐỊCH KHÔNG BẮN CHÍ MẠNG · 60+ FPS
                 </span>
                 <button type="button" className="text-link-btn" onClick={() => setScoresOpen(true)}>
                   <Trophy size={14} /> HỒ SƠ &amp; KỶ LỤC ({savedScores.length}) ↗
@@ -2184,7 +2553,7 @@ export default function Game() {
               )}
             </div>
 
-            {/* Right Column: Post-Match Debrief OR Interactive 7-Weapon Arsenal Inspector */}
+            {/* Right Column: Post-Match Debrief OR Interactive 7-Weapon Arsenal & Bot Intel */}
             <aside className="intel-deck">
               {status === 'gameover' ? (
                 <div className="debrief-card">
@@ -2242,7 +2611,7 @@ export default function Game() {
                         setArmoryOpen(true);
                       }}
                     >
-                      MỞ KHO SÚNG &amp; NHÂN VẬT ↗
+                      ĐỔI GIÁP &amp; GÓC NHÌN 3D ↗
                     </button>
                   </div>
 
@@ -2261,7 +2630,11 @@ export default function Game() {
                           onClick={() => handleSelectArsenalWeapon(id)}
                         >
                           <small>[{w.slot}]</small>
-                          {locked ? <Lock size={10} /> : w.infiniteAmmo ? <Unlock size={10} /> : null}
+                          {locked ? (
+                            <Lock size={10} />
+                          ) : w.infiniteAmmo ? (
+                            <Unlock size={10} />
+                          ) : null}
                           {w.code.split('-')[0]}
                         </button>
                       );
@@ -2283,7 +2656,7 @@ export default function Game() {
                           <HeartPulse size={11} /> HÚT MÁU +{inspectedWeapon.lifesteal} HP/VIÊN
                         </span>
                         <span className="vip-perk-chip">
-                          <InfinityIcon size={11} /> VÔ HẠN ĐẠN · KHÔNG CẦN NẠP
+                          <InfinityIcon size={11} /> ĐỘC QUYỀN ĐẶC VỤ (BOT KHÔNG CẦM)
                         </span>
                       </div>
                     )}
@@ -2312,15 +2685,16 @@ export default function Game() {
 
                   <div className="threat-intel">
                     <small>
-                      GIÁP ĐẶC VỤ: {AGENT_SKINS[settings.agentSkin].label.toUpperCase()} · 5 CHỦNG
-                      ĐỊCH 3D
+                      GIÁP 3D: {AGENT_SKINS[settings.agentSkin].label} · 6 CHỦNG ĐỊCH (6 SÚNG &amp;
+                      KIẾM · KHÔNG CHÍ MẠNG)
                     </small>
                     <div className="threat-chips">
                       {BOT_ORDER.map(kind => {
                         const b = BOT_SPECS[kind];
                         return (
                           <span key={kind}>
-                            <i style={{ background: b.glowColor }} /> {b.label} · {b.maxHealth}HP
+                            <i style={{ background: b.glowColor }} />
+                            {b.isMelee && <Swords size={10} />} {b.label} · {b.maxHealth}HP
                           </span>
                         );
                       })}
@@ -2346,7 +2720,7 @@ export default function Game() {
             <div className="modal-header">
               <div>
                 <span className="modal-eyebrow" style={{ color: '#ff6b92' }}>
-                  VŨ KHÍ TỐI MẬT · 6 NÒNG XOAY HÚT MÁU · VÔ HẠN ĐẠN
+                  VŨ KHÍ TỐI MẬT · ĐỘC QUYỀN NGƯỜI CHƠI · BOT KHÔNG ĐƯỢC SỬ DỤNG
                 </span>
                 <h2>
                   <KeyRound size={22} /> NHẬP MẬT KHẨU VULCAN-X6
@@ -2361,7 +2735,7 @@ export default function Game() {
               <div className="passcode-body">
                 <p className="passcode-desc">
                   Nhập mật khẩu bảo mật để mở khóa đại liên 6 nòng <strong>VULCAN-X6</strong> (bắn
-                  hút máu hồi giáp tức thì, vô hạn đạn, không bao giờ cần nạp đạn):
+                  hút máu hồi giáp tức thì, vô hạn đạn, chỉ đặc vụ người chơi sở hữu):
                 </p>
                 <input
                   ref={passcodeInputRef}
@@ -2401,6 +2775,7 @@ export default function Game() {
           selectedWeapon={startWeapon}
           minigunUnlocked={minigunUnlocked}
           agentSkin={settings.agentSkin}
+          cameraMode={settings.cameraMode}
           onSelectWeapon={id => {
             if (WEAPONS[id].passcode && !minigunUnlockedRef.current) {
               setArmoryOpen(false);
@@ -2413,6 +2788,7 @@ export default function Game() {
             soundRef.current?.playUiClick();
             updateSettings({ ...settings, agentSkin: skinId });
           }}
+          onSelectCameraMode={camId => handleSelectCameraMode(camId)}
           onClose={() => setArmoryOpen(false)}
         />
       )}
@@ -2457,26 +2833,26 @@ export default function Game() {
             </span>
           </div>
           <div>
-            <span className="key-icon">1-7</span>
+            <span className="key-icon">V</span>
             <span>
-              <b>KHO SÚNG 7 KHẨU</b>
-              <small>[7] SÁU NÒNG BÍ MẬT</small>
+              <b>5 GÓC NHÌN NHÂN VẬT 3D</b>
+              <small>VAI PHẢI · TRÁI · TOÀN CẢNH · TRƯỚC · FPS</small>
             </span>
           </div>
           <div>
-            <span className="key-icon">R/Q/F</span>
+            <span className="key-icon">1-7</span>
             <span>
-              <b>NẠP / +HP / XOAY SÚNG</b>
-              <small>ESC TẠM DỪNG</small>
+              <b>KHO SÚNG 7 KHẨU</b>
+              <small>[7] SÁU NÒNG · [R/Q/F]</small>
             </span>
           </div>
         </div>
         <div className="bottom-right">
           <Headphones size={15} />
-          <span>3D SPATIAL AUDIO + SYNTH BGM</span>
+          <span>PCM WAV 3D AUDIO + SYNTH BGM</span>
           <i />
           <b>
-            <Flame size={13} /> <Zap size={13} /> AIMFORGE 6.0 · INSTANCED PBR
+            <Flame size={13} /> <Zap size={13} /> AIMFORGE 7.0 · MULTI-CAM 3D
           </b>
         </div>
       </footer>

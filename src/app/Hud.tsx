@@ -1,10 +1,10 @@
 'use client';
 
 import { memo } from 'react';
-import { Flame, Gauge, HeartPulse, Lock, Shield, Target } from 'lucide-react';
+import { Camera, Flame, Gauge, HeartPulse, Lock, Shield, Target } from 'lucide-react';
 import { WEAPONS, WEAPON_ORDER, type WeaponId } from '@/shared/weapons';
 import type { GameMode } from '@/shared/bots';
-import type { GameSettings } from '@/lib/settings';
+import { CAMERA_PERSPECTIVES, type GameSettings } from '@/lib/settings';
 
 export type KillFeedEntry = {
   id: number;
@@ -70,6 +70,7 @@ function Hud({
   killFeed,
   radarCanvasRef,
   onSelectWeapon,
+  onCycleCamera,
 }: {
   stats: HudStats;
   settings: GameSettings;
@@ -82,9 +83,11 @@ function Hud({
   killFeed: readonly KillFeedEntry[];
   radarCanvasRef: React.RefObject<HTMLCanvasElement | null>;
   onSelectWeapon: (weapon: WeaponId) => void;
+  onCycleCamera: () => void;
 }) {
   const accuracy = stats.shots ? Math.round((stats.hits / stats.shots) * 100) : 0;
   const activeSpec = WEAPONS[stats.weapon];
+  const camSpec = CAMERA_PERSPECTIVES[settings.cameraMode];
   const isInfinite = activeSpec.infiniteAmmo;
   const timerValue = stats.mode === 'timeattack' ? stats.timeLeft : stats.time;
   const urgentTime = stats.mode === 'timeattack' && stats.timeLeft <= 15;
@@ -188,7 +191,7 @@ function Hud({
         </div>
       )}
 
-      {/* Open Holo-Reflex Sight Brackets for Rifle, Shotgun & Vulcan-X6 ADS */}
+      {/* Open Holo-Reflex Sight Brackets */}
       {stats.ads && stats.weapon !== 'dmr' && (
         <div className="reflex-ads-brackets" aria-hidden="true">
           <i className="rb-left" />
@@ -301,7 +304,7 @@ function Hud({
           </div>
         </div>
 
-        {/* Center: 7-Weapon Tactical Dock + Combat KPIs */}
+        {/* Center: 7-Weapon Tactical Dock + Combat KPIs + [V] Camera Perspective Switcher */}
         <div className="hud-center-dock">
           <div className="weapon-dock">
             {WEAPON_ORDER.map(id => {
@@ -350,9 +353,17 @@ function Hud({
             <div>
               <Gauge size={13} /> CX <strong>{accuracy}%</strong>
             </div>
-            <div>
-              <strong>[F]</strong> XOAY SÚNG
-            </div>
+            <button
+              type="button"
+              className="hud-cam-pill"
+              onPointerDown={e => {
+                e.stopPropagation();
+                onCycleCamera();
+              }}
+              title="Nhấn [V] để đổi giữa 5 góc nhìn nhân vật 3D"
+            >
+              <Camera size={12} /> <strong>[V]</strong> {camSpec.shortLabel}
+            </button>
           </div>
         </div>
 
@@ -384,14 +395,14 @@ function Hud({
           </div>
           <div className="ammo-hint">
             {isInfinite
-              ? '⚡ BẮN HÚT MÁU · VÔ HẠN ĐẠN · KHÔNG CẦN NẠP'
+              ? '⚡ BẮN HÚT MÁU · VÔ HẠN ĐẠN · [V] ĐỔI GÓC NHÌN'
               : stats.reloading
                 ? 'ĐANG NẠP ĐẠN...'
                 : activeSpec.splashRadius > 0
-                  ? '💥 ĐẠN PLASMA NỔ LAN 2.8M · [F] NGẮM SÚNG'
+                  ? '💥 ĐẠN PLASMA NỔ LAN 2.8M · [V] GÓC NHÌN'
                   : stats.ads
                     ? 'NGẮM QUANG HỌC SẮC NÉT (ADS)'
-                    : '[R] NẠP ĐẠN · [CHUỘT PHẢI] NGẮM · [F] XOAY'}
+                    : '[R] NẠP · [CHUỘT PHẢI] NGẮM · [V] GÓC NHÌN'}
           </div>
         </div>
       </div>
