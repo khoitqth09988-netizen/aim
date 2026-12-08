@@ -36,6 +36,8 @@ import {
 } from '../src/shared/bots.ts';
 import { computeCareerProfile, computeMatchXp, isScore, sortScores } from '../src/lib/scores.ts';
 import { sanitizeSettings } from '../src/lib/settings.ts';
+import { SoundEngine } from '../src/game/audio.ts';
+import { readFileSync } from 'node:fs';
 
 test('all 11 maps (including 10 brand-new maps) have valid non-colliding spawns and cover geometry', () => {
   assert.equal(MAP_ORDER.length, 11);
@@ -268,3 +270,154 @@ test('5 character classes, 4 agent skins, BGM settings, and career XP progressio
   assert.equal(clean.enemyHighlight, true);
   assert.equal(clean.showDamageNumbers, false);
 });
+
+test('SoundEngine unlocks cleanly, disconnects ephemeral nodes, and deprecated Three.js APIs are absent', () => {
+  const gameSrc = readFileSync(new URL('../src/app/Game.tsx', import.meta.url), 'utf8');
+  const worldSrc = readFileSync(new URL('../src/game/world.ts', import.meta.url), 'utf8');
+  assert.equal(gameSrc.includes('THREE.Clock'), false, 'THREE.Clock must be replaced by THREE.Timer');
+  assert.equal(gameSrc.includes('THREE.Timer'), true, 'THREE.Timer must be used');
+  assert.equal(
+    worldSrc.includes('PCFSoftShadowMap'),
+    false,
+    'PCFSoftShadowMap must be replaced by PCFShadowMap',
+  );
+  assert.equal(worldSrc.includes('PCFShadowMap'), true, 'PCFShadowMap must be used');
+
+  let startedNodes = 0;
+  let disconnectedNodes = 0;
+  const makeParam = () => ({
+    value: 0,
+    setValueAtTime() {},
+    linearRampToValueAtTime() {},
+    exponentialRampToValueAtTime() {},
+    setTargetAtTime() {},
+    cancelScheduledValues() {},
+  });
+  const makeNode = () => ({
+    connect() {},
+    disconnect() {
+      disconnectedNodes++;
+    },
+  });
+
+  class FakeAudioContext {
+    state = 'suspended';
+    currentTime = 0.25;
+    sampleRate = 44100;
+    destination = makeNode();
+    resume() {
+      this.state = 'running';
+      return Promise.resolve();
+    }
+    close() {
+      this.state = 'closed';
+      return Promise.resolve();
+    }
+    createGain() {
+      return { ...makeNode(), gain: makeParam() };
+    }
+    createDynamicsCompressor() {
+      return {
+        ...makeNode(),
+        threshold: makeParam(),
+        knee: makeParam(),
+        ratio: makeParam(),
+        attack: makeParam(),
+        release: makeParam(),
+      };
+    }
+    createWaveShaper() {
+      return { ...makeNode(), curve: null, oversample: 'none' };
+    }
+    createStereoPanner() {
+      return { ...makeNode(), pan: makeParam() };
+    }
+    createBiquadFilter() {
+      return { ...makeNode(), type: 'lowpass', frequency: makeParam(), Q: makeParam() };
+    }
+    createBuffer(_ch, len, sr) {
+      const arr = new Float32Array(len);
+      return {
+        duration: len / sr,
+        getChannelData() {
+          return arr;
+        },
+      };
+    }
+    createOscillator() {
+      const node = {
+        ...makeNode(),
+        type: 'sine',
+        frequency: makeParam(),
+        onended: null,
+        start() {
+          startedNodes++;
+        },
+        stop() {
+          if (typeof this.onended === 'function') this.onended();
+        },
+      };
+      return node;
+    }
+    createBufferSource() {
+      const node = {
+        ...makeNode(),
+        buffer: null,
+        onended: null,
+        start() {
+          startedNodes++;
+          if (this.buffer && this.buffer.duration < 0.01 && typeof this.onended === 'function') {
+            this.onended();
+          }
+        },
+        stop() {
+          if (typeof this.onended === 'function') this.onended();
+        },
+      };
+      return node;
+    }
+  }
+
+  // Simulate browser window & document for SoundEngine
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = {
+    AudioContext: FakeAudioContext,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = {
+    hidden: false,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  try {
+    const engine = new SoundEngine();
+    engine.setConfig(0.85, false, false);
+    engine.unlockAudioFromGesture();
+
+    // Test every weapon profile + spatial enemy fire + kill + UI sounds
+    for (const w of WEAPON_ORDER) {
+      engine.lastShotAt = -100;
+      engine.playShot(w);
+    }
+    engine.playEnemyShot('phantom', -0.75);
+    engine.playEnemyShot('heavy', 0.8);
+    engine.playHit(true, true);
+    engine.playKill(true, 4, true, -0.5);
+    engine.playInspect();
+    engine.playReloadStart();
+    engine.playReloadDone();
+    engine.playFootstep(true);
+    engine.playHurt(0.6);
+    engine.dispose();
+
+    assert.ok(startedNodes > 20, 'SoundEngine must synthesize all weapon & combat voices');
+    assert.ok(disconnectedNodes > 10, 'SoundEngine must disconnect finished nodes cleanly');
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+  }
+});
+

@@ -243,10 +243,16 @@ export default function Game() {
   const updateSettings = useCallback((next: GameSettings) => {
     const prevMap = settingsRef.current.mapId;
     const prevSkin = settingsRef.current.agentSkin;
+    const wasMuted = settingsRef.current.muted;
+    const prevVol = settingsRef.current.volume;
     const clean = writeSettings(next);
     settingsRef.current = clean;
     setSettings(clean);
     soundRef.current?.setConfig(clean.volume, clean.muted, clean.bgmEnabled);
+    if (!clean.muted && (wasMuted || Math.abs(clean.volume - prevVol) >= 0.04)) {
+      soundRef.current?.unlockAudioFromGesture();
+      soundRef.current?.playUiClick();
+    }
     gameRef.current?.applyQuality(clean.quality);
     gameRef.current?.applyEnemyHighlight(clean.enemyHighlight);
     if (clean.agentSkin !== prevSkin) {
@@ -391,7 +397,8 @@ export default function Game() {
     let pickups: PickupData[] = [];
 
     const keys = new Set<string>();
-    const clock = new THREE.Clock();
+    const timer = new THREE.Timer();
+    timer.connect(document);
     const raycaster = new THREE.Raycaster();
     const centerNdc = new THREE.Vector2(0, 0);
 
@@ -662,7 +669,7 @@ export default function Game() {
       world.syncAdsVisuals(ads, data.weapon, true);
       setStatus('playing');
       setNotice('');
-      clock.getDelta();
+      timer.reset();
     }
 
     function requestLockOrTouch() {
@@ -684,8 +691,10 @@ export default function Game() {
     }
 
     function start() {
+      sound.unlockAudioFromGesture();
       if (state === 'gameover' || state === 'ready') {
         reset();
+        sound.playWeaponSwitch();
         if (gameModeRef.current === 'waves') {
           showBanner(`ĐỢT 01 — ${currentMap.name}`);
         } else if (gameModeRef.current === 'timeattack') {
@@ -1216,10 +1225,11 @@ export default function Game() {
       applyEnemyHighlight: enabled => world.setEnemyHighlight(enabled),
     };
 
-    function animate() {
+    function animate(timestamp?: number) {
       if (disposed) return;
       frame = requestAnimationFrame(animate);
-      const rawDt = clock.getDelta();
+      timer.update(timestamp);
+      const rawDt = timer.getDelta();
       const dt = Math.min(rawDt, 0.05);
 
       fpsFrames++;
@@ -1717,6 +1727,8 @@ export default function Game() {
       window.removeEventListener('resize', onResize);
       document.removeEventListener('fullscreenchange', onFullscreen);
       if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
+      timer.disconnect();
+      timer.dispose();
       world.dispose();
       sound.dispose();
       if (hitTimer.current) clearTimeout(hitTimer.current);
@@ -1728,7 +1740,10 @@ export default function Game() {
 
   useEffect(() => {
     if ('serviceWorker' in navigator && process.env.NODE_ENV === 'production') {
-      void navigator.serviceWorker.register(new URL('./sw.js', document.baseURI).href);
+      void navigator.serviceWorker
+        .register(new URL('./sw.js', document.baseURI).href)
+        .then(reg => reg.update())
+        .catch(() => {});
     }
   }, []);
 
