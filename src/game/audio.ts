@@ -6,6 +6,7 @@ export class SoundEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private volume = 0.75;
   private muted = false;
+  private lastHitAt = 0;
 
   setConfig(volume: number, muted: boolean): void {
     this.volume = Math.max(0, Math.min(1, volume));
@@ -107,6 +108,10 @@ export class SoundEngine {
       this.playNoise(920, 'lowpass', 0.16, 0.14, 0.8);
       this.playTone(98, 34, 0.17, 'triangle', 0.09);
       this.playTone(340, 220, 0.05, 'square', 0.02, 0.24);
+    } else if (weapon === 'minigun') {
+      // Crisp 6-barrel rotary Gatling pulse + motorized harmonic
+      this.playNoise(2150, 'bandpass', 0.046, 0.068, 1.05);
+      this.playTone(175, 62, 0.05, 'sawtooth', 0.048);
     } else {
       this.playNoise(2600, 'bandpass', 0.11, 0.1, 1.3);
       this.playTone(220, 44, 0.15, 'sawtooth', 0.065);
@@ -114,13 +119,27 @@ export class SoundEngine {
     }
   }
 
-  playHit(headshot: boolean): void {
+  playHit(headshot: boolean, lifesteal = false): void {
+    const now = performance.now();
+    if (now - this.lastHitAt < 38) return;
+    this.lastHitAt = now;
     if (headshot) {
-      this.playTone(1220, 1480, 0.075, 'sine', 0.06);
-      this.playTone(1840, 2120, 0.11, 'triangle', 0.045, 0.02);
+      this.playTone(1220, 1480, 0.07, 'sine', 0.055);
+      this.playTone(1840, 2120, 0.095, 'triangle', 0.04, 0.018);
     } else {
-      this.playTone(680, 420, 0.06, 'sine', 0.04);
+      this.playTone(lifesteal ? 760 : 680, lifesteal ? 920 : 420, 0.052, 'sine', 0.036);
     }
+  }
+
+  playUnlock(): void {
+    this.playTone(523.25, 659.25, 0.09, 'triangle', 0.05, 0);
+    this.playTone(659.25, 783.99, 0.09, 'triangle', 0.05, 0.08);
+    this.playTone(1046.5, 1318.5, 0.18, 'sine', 0.055, 0.16);
+  }
+
+  playLockedError(): void {
+    this.playTone(210, 140, 0.12, 'sawtooth', 0.045, 0);
+    this.playTone(155, 110, 0.14, 'sawtooth', 0.045, 0.09);
   }
 
   playWeaponSwitch(): void {

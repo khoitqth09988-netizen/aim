@@ -10,10 +10,15 @@ import {
 } from '../src/shared/arena.ts';
 import { ARENA_MAPS, MAP_ORDER, isMapId } from '../src/shared/maps.ts';
 import {
+  SECRET_WEAPON_PASSCODE,
   WEAPONS,
+  WEAPON_ORDER,
   computeDamage,
+  computeLifesteal,
   computePelletDirections,
   intersectBotHitbox,
+  isWeaponId,
+  verifyWeaponPasscode,
 } from '../src/shared/weapons.ts';
 import { ARENA_THEMES, buildWaveRoster, isArenaTheme, isGameMode } from '../src/shared/bots.ts';
 import { computeCareerProfile, computeMatchXp, isScore, sortScores } from '../src/lib/scores.ts';
@@ -91,10 +96,27 @@ test('arena collision, sliding, low-cover crouch protection, and AI steering wor
 });
 
 test('weapons, pellet spread, and multi-zone hitboxes compute expected multipliers', () => {
+  assert.equal(WEAPON_ORDER.length, 4);
+  assert.equal(isWeaponId('minigun'), true);
+  assert.equal(WEAPONS.minigun.slot, 4);
+  assert.equal(WEAPONS.minigun.infiniteAmmo, true);
+  assert.equal(WEAPONS.minigun.reloadSec, 0);
+  assert.equal(WEAPONS.minigun.passcode, SECRET_WEAPON_PASSCODE);
+  assert.equal(SECRET_WEAPON_PASSCODE, '123');
+  assert.equal(verifyWeaponPasscode('minigun', '123'), true);
+  assert.equal(verifyWeaponPasscode('minigun', ' 123 '), true);
+  assert.equal(verifyWeaponPasscode('minigun', '999'), false);
+  assert.equal(verifyWeaponPasscode('rifle', ''), true);
+
+  assert.equal(computeLifesteal(WEAPONS.rifle, 'head'), 0);
+  assert.equal(computeLifesteal(WEAPONS.minigun, 'body'), 6);
+  assert.equal(computeLifesteal(WEAPONS.minigun, 'head'), 9);
+
   assert.equal(computeDamage(WEAPONS.rifle.damage, 'head'), 68);
   assert.equal(computeDamage(WEAPONS.rifle.damage, 'body'), 34);
   assert.equal(computeDamage(WEAPONS.rifle.damage, 'limb'), 26);
   assert.equal(computeDamage(WEAPONS.dmr.damage, 'head'), 128);
+  assert.equal(computeDamage(WEAPONS.minigun.damage, 'head'), 52);
 
   const shotgunRays = computePelletDirections(0, 0, WEAPONS.shotgun, false, 0);
   assert.equal(shotgunRays.length, 7);

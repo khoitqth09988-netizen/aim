@@ -12,6 +12,16 @@ export type CoverSurfaceSet = {
   normalMap: THREE.CanvasTexture;
 };
 
+export type LazyFloorLibrary = {
+  get: (pattern: FloorPattern) => PbrSurfaceSet;
+  dispose: () => void;
+};
+
+export type LazyCoverLibrary = {
+  get: (style: CoverStyle) => CoverSurfaceSet;
+  dispose: () => void;
+};
+
 /**
  * Converts a grayscale height canvas (white = high, black = low) into a true
  * tangent-space RGB normal map so PBR sunlight & IBL reflections catch real 3D bevels.
@@ -33,29 +43,30 @@ function heightToNormalTexture(
   const octx = outCanvas.getContext('2d')!;
   const outImg = octx.createImageData(w, h);
   const dst = outImg.data;
-
-  const sample = (x: number, y: number): number => {
-    const wx = ((x % w) + w) % w;
-    const wy = ((y % h) + h) % h;
-    return src[(wy * w + wx) * 4] / 255;
-  };
+  const maskX = w - 1;
+  const maskY = h - 1;
+  const inv255 = 1 / 255;
 
   for (let y = 0; y < h; y++) {
+    const rowOff = y * w;
+    const rowUp = ((y - 1) & maskY) * w;
+    const rowDn = ((y + 1) & maskY) * w;
     for (let x = 0; x < w; x++) {
-      const hL = sample(x - 1, y);
-      const hR = sample(x + 1, y);
-      const hU = sample(x, y - 1);
-      const hD = sample(x, y + 1);
+      const xL = (x - 1) & maskX;
+      const xR = (x + 1) & maskX;
+      const hL = src[(rowOff + xL) << 2] * inv255;
+      const hR = src[(rowOff + xR) << 2] * inv255;
+      const hU = src[(rowUp + x) << 2] * inv255;
+      const hD = src[(rowDn + x) << 2] * inv255;
 
       const nx = (hL - hR) * strength;
       const ny = (hU - hD) * strength;
-      const nz = 1.0;
-      const invLen = 1 / Math.hypot(nx, ny, nz);
+      const invLen = 1 / Math.sqrt(nx * nx + ny * ny + 1);
 
-      const idx = (y * w + x) * 4;
-      dst[idx] = Math.round((nx * invLen * 0.5 + 0.5) * 255);
-      dst[idx + 1] = Math.round((ny * invLen * 0.5 + 0.5) * 255);
-      dst[idx + 2] = Math.round((nz * invLen * 0.5 + 0.5) * 255);
+      const idx = (rowOff + x) << 2;
+      dst[idx] = (nx * invLen * 0.5 + 0.5) * 255;
+      dst[idx + 1] = (ny * invLen * 0.5 + 0.5) * 255;
+      dst[idx + 2] = (invLen * 0.5 + 0.5) * 255;
       dst[idx + 3] = 255;
     }
   }
@@ -119,9 +130,11 @@ function makeTriplet(size = 256) {
   };
 }
 
-export function createFloorLibrary(maxAnisotropy = 4): Record<FloorPattern, PbrSurfaceSet> {
+export function createFloorLibrary(maxAnisotropy = 4): LazyFloorLibrary {
+  const cache = new Map<FloorPattern, PbrSurfaceSet>();
+
   // 1. Industrial Diamond-Tread Steel Deck
-  const steel = (() => {
+  const steel = () => {
     const { col, hgt, rgh, c, h, r, s } = makeTriplet(256);
     c.fillStyle = '#c4cecc';
     c.fillRect(0, 0, s, s);
@@ -190,10 +203,10 @@ export function createFloorLibrary(maxAnisotropy = 4): Record<FloorPattern, PbrS
       }
     }
     return finalizePbrSet(col, hgt, rgh, 2.6, 14, 14, maxAnisotropy);
-  })();
+  };
 
   // 2. Rain-Slicked Urban Wet Asphalt (Mirror puddles + rough aggregate!)
-  const asphalt = (() => {
+  const asphalt = () => {
     const { col, hgt, rgh, c, h, r, s } = makeTriplet(256);
     c.fillStyle = '#70727d';
     c.fillRect(0, 0, s, s);
@@ -253,10 +266,10 @@ export function createFloorLibrary(maxAnisotropy = 4): Record<FloorPattern, PbrS
     }
 
     return finalizePbrSet(col, hgt, rgh, 2.2, 11, 11, maxAnisotropy);
-  })();
+  };
 
   // 3. Fractured Polar Glacier Ice & Wind-Packed Snow
-  const glacier = (() => {
+  const glacier = () => {
     const { col, hgt, rgh, c, h, r, s } = makeTriplet(256);
     const grad = c.createLinearGradient(0, 0, s, s);
     grad.addColorStop(0, '#dceff7');
@@ -317,10 +330,10 @@ export function createFloorLibrary(maxAnisotropy = 4): Record<FloorPattern, PbrS
     }
 
     return finalizePbrSet(col, hgt, rgh, 2.8, 10, 10, maxAnisotropy);
-  })();
+  };
 
   // 4. Sun-Baked Desert Sandstone & Wind-Rippled Sand
-  const desert = (() => {
+  const desert = () => {
     const { col, hgt, rgh, c, h, r, s } = makeTriplet(256);
     c.fillStyle = '#dfd0ba';
     c.fillRect(0, 0, s, s);
@@ -375,10 +388,10 @@ export function createFloorLibrary(maxAnisotropy = 4): Record<FloorPattern, PbrS
     }
 
     return finalizePbrSet(col, hgt, rgh, 2.5, 11, 11, maxAnisotropy);
-  })();
+  };
 
   // 5. Spacecraft White-Titanium Hull Deck
-  const titanium = (() => {
+  const titanium = () => {
     const { col, hgt, rgh, c, h, r, s } = makeTriplet(256);
     c.fillStyle = '#d6dfeb';
     c.fillRect(0, 0, s, s);
@@ -407,10 +420,10 @@ export function createFloorLibrary(maxAnisotropy = 4): Record<FloorPattern, PbrS
     }
 
     return finalizePbrSet(col, hgt, rgh, 2.4, 12, 12, maxAnisotropy);
-  })();
+  };
 
   // 6. Chiseled Volcanic Obsidian & Basalt Flagstones
-  const obsidian = (() => {
+  const obsidian = () => {
     const { col, hgt, rgh, c, h, r, s } = makeTriplet(256);
     c.fillStyle = '#8b8085';
     c.fillRect(0, 0, s, s);
@@ -443,10 +456,10 @@ export function createFloorLibrary(maxAnisotropy = 4): Record<FloorPattern, PbrS
       }
     }
     return finalizePbrSet(col, hgt, rgh, 3.0, 12, 12, maxAnisotropy);
-  })();
+  };
 
   // 7. Ancient Temple Stone Overgrown with Lush Emerald Moss
-  const mossy = (() => {
+  const mossy = () => {
     const { col, hgt, rgh, c, h, r, s } = makeTriplet(256);
     c.fillStyle = '#b7beb5';
     c.fillRect(0, 0, s, s);
@@ -490,10 +503,10 @@ export function createFloorLibrary(maxAnisotropy = 4): Record<FloorPattern, PbrS
     }
 
     return finalizePbrSet(col, hgt, rgh, 2.7, 12, 12, maxAnisotropy);
-  })();
+  };
 
   // 8. Royal Ivory Carrara Marble with Gold Inlay & Veins
-  const marble = (() => {
+  const marble = () => {
     const { col, hgt, rgh, c, h, r, s } = makeTriplet(256);
     c.fillStyle = '#ede8df';
     c.fillRect(0, 0, s, s);
@@ -536,10 +549,10 @@ export function createFloorLibrary(maxAnisotropy = 4): Record<FloorPattern, PbrS
     }
 
     return finalizePbrSet(col, hgt, rgh, 1.8, 10, 10, maxAnisotropy);
-  })();
+  };
 
   // 9. Quantum Carbon-Ceramic Esports Deck
-  const quantum = (() => {
+  const quantum = () => {
     const { col, hgt, rgh, c, h, r, s } = makeTriplet(256);
     c.fillStyle = '#aab6db';
     c.fillRect(0, 0, s, s);
@@ -566,9 +579,9 @@ export function createFloorLibrary(maxAnisotropy = 4): Record<FloorPattern, PbrS
     h.strokeRect(2, 2, s - 4, s - 4);
 
     return finalizePbrSet(col, hgt, rgh, 1.9, 15, 15, maxAnisotropy);
-  })();
+  };
 
-  return {
+  const factories: Record<FloorPattern, () => PbrSurfaceSet> = {
     industrial_steel: steel,
     wet_asphalt: asphalt,
     glacial_ice: glacier,
@@ -578,6 +591,24 @@ export function createFloorLibrary(maxAnisotropy = 4): Record<FloorPattern, PbrS
     mossy_stone: mossy,
     royal_marble: marble,
     quantum_carbon: quantum,
+  };
+
+  return {
+    get(pattern: FloorPattern): PbrSurfaceSet {
+      const existing = cache.get(pattern);
+      if (existing) return existing;
+      const created = (factories[pattern] ?? factories.industrial_steel)();
+      cache.set(pattern, created);
+      return created;
+    },
+    dispose(): void {
+      for (const s of cache.values()) {
+        s.map.dispose();
+        s.normalMap.dispose();
+        s.roughnessMap.dispose();
+      }
+      cache.clear();
+    },
   };
 }
 
@@ -631,11 +662,12 @@ export function createWallTextureSet(maxAnisotropy = 4): PbrSurfaceSet {
   return finalizePbrSet(col, hgt, rgh, 2.6, 8, 2, maxAnisotropy);
 }
 
-export function createCoverLibrary(maxAnisotropy = 4): Record<CoverStyle, CoverSurfaceSet> {
+export function createCoverLibrary(maxAnisotropy = 4): LazyCoverLibrary {
+  const cache = new Map<CoverStyle, CoverSurfaceSet>();
   const build = (
     draw: (c: CanvasRenderingContext2D, h: CanvasRenderingContext2D, s: number) => void,
     strength = 2.6,
-  ): CoverSurfaceSet => {
+  ): (() => CoverSurfaceSet) => () => {
     const s = 256;
     const col = document.createElement('canvas');
     const hgt = document.createElement('canvas');
@@ -765,7 +797,30 @@ export function createCoverLibrary(maxAnisotropy = 4): Record<CoverStyle, CoverS
     c.strokeRect(4, 4, s - 8, s - 8);
   }, 2.2);
 
-  return { bunker, crate, crystal, marble, holo };
+  const factories: Record<CoverStyle, () => CoverSurfaceSet> = {
+    bunker,
+    crate,
+    crystal,
+    marble,
+    holo,
+  };
+
+  return {
+    get(style: CoverStyle): CoverSurfaceSet {
+      const existing = cache.get(style);
+      if (existing) return existing;
+      const created = (factories[style] ?? factories.bunker)();
+      cache.set(style, created);
+      return created;
+    },
+    dispose(): void {
+      for (const c of cache.values()) {
+        c.map.dispose();
+        c.normalMap.dispose();
+      }
+      cache.clear();
+    },
+  };
 }
 
 /**

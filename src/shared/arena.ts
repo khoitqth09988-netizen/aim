@@ -31,10 +31,14 @@ export function collides(
   blocks: readonly CoverBlock[] = COVER_BLOCKS,
   halfSize = ARENA_HALF,
 ): boolean {
-  if (Math.abs(x) > halfSize || Math.abs(z) > halfSize) return true;
-  return blocks.some(
-    c => Math.abs(x - c.x) < c.w / 2 + radius && Math.abs(z - c.z) < c.d / 2 + radius,
-  );
+  if (x < -halfSize || x > halfSize || z < -halfSize || z > halfSize) return true;
+  for (let i = 0, len = blocks.length; i < len; i++) {
+    const c = blocks[i];
+    if (Math.abs(x - c.x) < c.w * 0.5 + radius && Math.abs(z - c.z) < c.d * 0.5 + radius) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function moveWithSlide(
@@ -54,7 +58,7 @@ export function moveWithSlide(
 }
 
 /**
- * 3D slab intersection test against all solid rectangular cover blocks.
+ * Zero-allocation 3D slab intersection test against all solid rectangular cover blocks.
  */
 export function blockedByCover(
   from: readonly [number, number, number],
@@ -62,28 +66,73 @@ export function blockedByCover(
   maxDistance: number,
   blocks: readonly CoverBlock[] = COVER_BLOCKS,
 ): boolean {
-  return blocks.some(c => {
+  const fx = from[0];
+  const fy = from[1];
+  const fz = from[2];
+  const dx = dir[0];
+  const dy = dir[1];
+  const dz = dir[2];
+
+  for (let i = 0, len = blocks.length; i < len; i++) {
+    const c = blocks[i];
     let lo = 0;
     let hi = maxDistance;
-    const bounds: [number, number][] = [
-      [c.x - c.w / 2, c.x + c.w / 2],
-      [0, c.h],
-      [c.z - c.d / 2, c.z + c.d / 2],
-    ];
-    for (let i = 0; i < 3; i++) {
-      if (Math.abs(dir[i]) < 1e-8) {
-        if (from[i] < bounds[i][0] || from[i] > bounds[i][1]) return false;
-        continue;
+
+    const minX = c.x - c.w * 0.5;
+    const maxX = c.x + c.w * 0.5;
+    if (Math.abs(dx) < 1e-8) {
+      if (fx < minX || fx > maxX) continue;
+    } else {
+      const invX = 1 / dx;
+      let a = (minX - fx) * invX;
+      let b = (maxX - fx) * invX;
+      if (a > b) {
+        const t = a;
+        a = b;
+        b = t;
       }
-      let a = (bounds[i][0] - from[i]) / dir[i];
-      let b = (bounds[i][1] - from[i]) / dir[i];
-      if (a > b) [a, b] = [b, a];
-      lo = Math.max(lo, a);
-      hi = Math.min(hi, b);
-      if (lo > hi) return false;
+      if (a > lo) lo = a;
+      if (b < hi) hi = b;
+      if (lo > hi) continue;
     }
+
+    if (Math.abs(dy) < 1e-8) {
+      if (fy < 0 || fy > c.h) continue;
+    } else {
+      const invY = 1 / dy;
+      let a = -fy * invY;
+      let b = (c.h - fy) * invY;
+      if (a > b) {
+        const t = a;
+        a = b;
+        b = t;
+      }
+      if (a > lo) lo = a;
+      if (b < hi) hi = b;
+      if (lo > hi) continue;
+    }
+
+    const minZ = c.z - c.d * 0.5;
+    const maxZ = c.z + c.d * 0.5;
+    if (Math.abs(dz) < 1e-8) {
+      if (fz < minZ || fz > maxZ) continue;
+    } else {
+      const invZ = 1 / dz;
+      let a = (minZ - fz) * invZ;
+      let b = (maxZ - fz) * invZ;
+      if (a > b) {
+        const t = a;
+        a = b;
+        b = t;
+      }
+      if (a > lo) lo = a;
+      if (b < hi) hi = b;
+      if (lo > hi) continue;
+    }
+
     return true;
-  });
+  }
+  return false;
 }
 
 const STEER_ANGLES = [0, 0.55, -0.55, 1.05, -1.05, 1.52, -1.52];
@@ -108,11 +157,10 @@ export function steerTowardTarget(
   if (dist < 1e-4) return [0, 0];
   const baseAngle = Math.atan2(dx, dz);
   const probe = Math.min(1.35, dist);
+  const sign = preferSign >= 0 ? 1 : -1;
 
   for (let i = 0; i < STEER_ANGLES.length; i++) {
-    const rawOffset = STEER_ANGLES[i];
-    const offset = rawOffset * (preferSign >= 0 ? 1 : -1);
-    const angle = baseAngle + offset;
+    const angle = baseAngle + STEER_ANGLES[i] * sign;
     const vx = Math.sin(angle);
     const vz = Math.cos(angle);
     if (

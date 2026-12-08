@@ -22,9 +22,16 @@ Game bắn súng góc nhìn thứ nhất (FPS) 3D chạy trực tiếp trong tr�
 10. **Đền Thờ Đỉnh Vân Đài**: 4 cổng Torii sơn son thếp vàng, tháp chùa 5 tầng phía chân trời, cây hoa anh đào 3D nở rộ, đèn đá cổ truyền (Toro) trên nền cẩm thạch trắng giữa biển mây.
 11. **Ma Trận Lượng Tử VR**: Sàn sợi carbon phản xạ cao, cổng vòm ánh sáng huấn luyện Esports và khối đa diện trung tâm lơ lửng.
 
-### 3. Kính Ngắm Quang Học (ADS) Khung Rỗng Trong Suốt & Nhận Diện Địch Tức Thì
-- **Khung kính ngắm Holo rỗng 3D (True Open-Window Reflex Sight)** cho `AEGIS-IX` & `HYDRA-12` và **Ống ngắm `2.2× Optic`** cho `VORTEX-SR`.
-- **Viền phát quang tương phản cao + Khóa mục tiêu HUD (`Target Lock`)**.
+### 3. Vũ Khí Tối Mật: Súng Sáu Nòng Hút Máu `VULCAN-X6` (Phím `[4]`)
+- **Cụm 6 nòng xoay 3D vật lý**: Xoay siêu tốc theo quán tính thực khi khai hỏa, tích hợp kính ngắm Holo khung rỗng không che khuất tầm nhìn.
+- **Vô hạn đạn (`∞`) & Không cần nạp đạn**: Xả đạn liên tục không gián đoạn, loại bỏ hoàn toàn thời gian thay băng.
+- **Bắn hút máu tức thì (`Lifesteal`)**: Mỗi viên trúng đích tự động hồi phục giáp sinh học (`+6 HP` thân / `+9 HP` Headshot).
+- **Bảo mật bằng mật khẩu**: Khóa mặc định ở sảnh chờ và trong trận (nhấn `[4]` hoặc chọn thẻ `VULCAN-X6` rồi nhập mật khẩu mở khóa).
+
+### 4. Kính Ngắm Quang Học (ADS) Khung Rỗng & Tối Ưu Hóa Toàn Diện (`Zero-GC Engine`)
+- **Object Pooling 100%** cho tia đạn, tia lửa, vỏ đạn đồng, sóng xung kích và số sát thương nổi — không cấp phát/thu hồi bộ nhớ WebGL trong lúc chiến đấu tốc độ cao.
+- **Lazy PBR Surface Cache, Geometry Deduplication & Static Matrix Freezing**: Giảm hơn 70% bộ nhớ VBO/VRAM khi khởi tạo và đóng băng ma trận tĩnh cho toàn bộ 11 bản đồ.
+- **Khung kính ngắm Holo rỗng 3D (True Open-Window Reflex Sight)** & **Ống ngắm `2.2× Optic`** kèm khóa mục tiêu HUD (`Target Lock`).
 
 ## Chạy game tại máy cá nhân
 
