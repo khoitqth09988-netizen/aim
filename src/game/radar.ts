@@ -126,10 +126,19 @@ export function renderRadar(
       ctx.fill();
     }
     ctx.beginPath();
-    const radius = b.kind === 'heavy' ? 4.5 : b.kind === 'rusher' ? 3.2 : 3.6;
+    const radius =
+      b.kind === 'heavy' ? 4.5 : b.kind === 'warden' ? 4.0 : b.kind === 'rusher' ? 3.2 : 3.6;
     ctx.arc(ex, ez, radius, 0, Math.PI * 2);
     ctx.fillStyle =
-      b.kind === 'heavy' ? '#ff2e7e' : b.kind === 'rusher' ? '#ffe03d' : '#ff6b35';
+      b.kind === 'heavy'
+        ? '#ff2e7e'
+        : b.kind === 'warden'
+          ? '#4dff9b'
+          : b.kind === 'phantom'
+            ? '#38e8ff'
+            : b.kind === 'rusher'
+              ? '#ffe03d'
+              : '#ff6b35';
     ctx.fill();
   }
 

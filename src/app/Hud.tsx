@@ -301,13 +301,14 @@ function Hud({
           </div>
         </div>
 
-        {/* Center: 4-Weapon Tactical Dock + Combat KPIs */}
+        {/* Center: 7-Weapon Tactical Dock + Combat KPIs */}
         <div className="hud-center-dock">
           <div className="weapon-dock">
             {WEAPON_ORDER.map(id => {
               const w = WEAPONS[id];
               const active = stats.weapon === id;
               const locked = Boolean(w.passcode && !minigunUnlocked);
+              const shortName = w.code.split('-')[0];
               return (
                 <button
                   key={id}
@@ -322,14 +323,14 @@ function Hud({
                   }}
                 >
                   <span className="slot-key">[{w.slot}]</span>
-                  <b>{w.code}</b>
+                  <b>{shortName}</b>
                   <small>
                     {locked ? (
                       <span className="slot-lock">
                         <Lock size={10} /> MÃ
                       </span>
                     ) : w.infiniteAmmo ? (
-                      '∞ HÚT MÁU'
+                      '∞ HÚT'
                     ) : (
                       `${stats.ammos[id]}/${w.magazine}`
                     )}
@@ -349,6 +350,9 @@ function Hud({
             <div>
               <Gauge size={13} /> CX <strong>{accuracy}%</strong>
             </div>
+            <div>
+              <strong>[F]</strong> XOAY SÚNG
+            </div>
           </div>
         </div>
 
@@ -356,7 +360,7 @@ function Hud({
         <div className={`hud-panel ammo-panel ${isInfinite ? 'infinite-mode' : ''}`}>
           <div className="hud-label-row right">
             <span>{activeSpec.code}</span>
-            <small>{activeSpec.label}</small>
+            <small>{activeSpec.perkTag}</small>
           </div>
           <div className="ammo-main">
             {isInfinite ? (
@@ -383,9 +387,11 @@ function Hud({
               ? '⚡ BẮN HÚT MÁU · VÔ HẠN ĐẠN · KHÔNG CẦN NẠP'
               : stats.reloading
                 ? 'ĐANG NẠP ĐẠN...'
-                : stats.ads
-                  ? 'NGẮM QUANG HỌC SẮC NÉT (ADS)'
-                  : '[R] NẠP ĐẠN · [CHUỘT PHẢI] NGẮM'}
+                : activeSpec.splashRadius > 0
+                  ? '💥 ĐẠN PLASMA NỔ LAN 2.8M · [F] NGẮM SÚNG'
+                  : stats.ads
+                    ? 'NGẮM QUANG HỌC SẮC NÉT (ADS)'
+                    : '[R] NẠP ĐẠN · [CHUỘT PHẢI] NGẮM · [F] XOAY'}
           </div>
         </div>
       </div>

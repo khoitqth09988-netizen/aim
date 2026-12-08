@@ -1,5 +1,6 @@
 'use client';
 
+import { memo } from 'react';
 import { Monitor, Sliders, Crosshair, X } from 'lucide-react';
 import {
   CROSSHAIR_COLORS,
@@ -8,9 +9,10 @@ import {
   type GameSettings,
   type GraphicsQuality,
 } from '@/lib/settings';
+import { AGENT_SKINS, AGENT_SKIN_ORDER } from '@/shared/bots';
 import { ARENA_MAPS, MAP_ORDER } from '@/shared/maps';
 
-export default function SettingsPanel({
+function SettingsPanel({
   settings,
   onChange,
   onClose,
@@ -34,9 +36,9 @@ export default function SettingsPanel({
       >
         <div className="modal-header">
           <div>
-            <span className="modal-eyebrow">CẤU HÌNH HỆ THỐNG · OFFLINE HDR ENGINE 4.0</span>
+            <span className="modal-eyebrow">CẤU HÌNH HỆ THỐNG · OFFLINE HDR ENGINE 6.0</span>
             <h2>
-              <Sliders size={22} /> ĐỒ HOẠ, BẢN ĐỒ &amp; ĐIỀU KHIỂN
+              <Sliders size={22} /> ĐỒ HOẠ, ÂM THANH 3D &amp; ĐIỀU KHIỂN
             </h2>
           </div>
           <button className="icon-close" onClick={onClose} aria-label="Đóng">
@@ -45,10 +47,10 @@ export default function SettingsPanel({
         </div>
 
         <div className="settings-columns">
-          {/* Column 1: Graphics & Environment */}
+          {/* Column 1: Graphics, Agent Character & Environment */}
           <div className="settings-section">
             <div className="section-label">
-              <Monitor size={14} /> ĐỒ HOẠ 3D &amp; BẢN ĐỒ
+              <Monitor size={14} /> ĐỒ HOẠ 3D, NHÂN VẬT &amp; BẢN ĐỒ
             </div>
 
             <label className="settings-field">
@@ -69,8 +71,26 @@ export default function SettingsPanel({
               </select>
             </label>
 
+            <label className="settings-field">
+              <span>BỘ GIÁP TAY ĐẶC VỤ 3D (AGENT SUIT)</span>
+              <select
+                className="tactical-select"
+                value={settings.agentSkin}
+                onChange={e => patch({ agentSkin: e.target.value as GameSettings['agentSkin'] })}
+              >
+                {AGENT_SKIN_ORDER.map(skinId => {
+                  const s = AGENT_SKINS[skinId];
+                  return (
+                    <option key={skinId} value={skinId}>
+                      {s.label} — {s.role}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+
             <div className="settings-field">
-              <span>CHẤT LƯỢNG ĐỒ HOẠ (GRAPHICS PRESET)</span>
+              <span>CHẤT LƯỢNG ĐỒ HOẠ (INSTANCED GPU PRESET)</span>
               <div className="segmented-row">
                 {(
                   [
@@ -106,6 +126,14 @@ export default function SettingsPanel({
             </label>
 
             <div className="settings-toggles">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={settings.bgmEnabled}
+                  onChange={e => patch({ bgmEnabled: e.target.checked })}
+                />
+                <span>NHẠC NỀN ĐIỆN TỬ THÍCH ỨNG (ADAPTIVE SYNTH BGM)</span>
+              </label>
               <label>
                 <input
                   type="checkbox"
@@ -149,10 +177,10 @@ export default function SettingsPanel({
             </div>
           </div>
 
-          {/* Column 2: Controls, Audio & Crosshair */}
+          {/* Column 2: Controls, 3D Audio & Crosshair */}
           <div className="settings-section">
             <div className="section-label">
-              <Crosshair size={14} /> TÂM NGẮM, CHUỘT &amp; HỒ SƠ
+              <Crosshair size={14} /> TÂM NGẮM, ÂM THANH 3D &amp; HỒ SƠ
             </div>
 
             <label className="settings-field">
@@ -182,7 +210,7 @@ export default function SettingsPanel({
 
             <label className="settings-field">
               <span>
-                ÂM LƯỢNG TỔNG <strong>{Math.round(settings.volume * 100)}%</strong>
+                ÂM LƯỢNG TỔNG 3D SPATIAL <strong>{Math.round(settings.volume * 100)}%</strong>
               </span>
               <input
                 type="range"
@@ -252,3 +280,5 @@ export default function SettingsPanel({
     </div>
   );
 }
+
+export default memo(SettingsPanel);
