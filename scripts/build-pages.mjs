@@ -132,8 +132,8 @@ await writeFile(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#080e12">
-  <meta name="description" content="AimForge 6.0 — Đấu súng góc nhìn thứ nhất 3D Offline với kho súng 7 vũ khí, âm thanh 3D Spatial và 11 bản đồ PBR.">
-  <title>AIMFORGE 6.0 — Đấu trường chiến thuật 3D</title>
+  <meta name="description" content="AimForge 7.0 — Đấu súng đa góc nhìn 3D Offline với kho súng 7 vũ khí, 6 chủng địch 3D (kiếm khách + 6 loại súng), âm thanh 3D Spatial và 11 bản đồ PBR.">
+  <title>AIMFORGE 7.0 — Đấu trường chiến thuật 3D đa góc nhìn</title>
   <link rel="icon" type="image/svg+xml" href="./assets/icon.svg?v=${version}">
   <link rel="shortcut icon" href="./favicon.ico?v=${version}">
   <link rel="stylesheet" href="./assets/game.css?v=${version}">

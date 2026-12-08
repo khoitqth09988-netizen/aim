@@ -2,6 +2,7 @@
 
 import { memo, useState } from 'react';
 import {
+  Camera,
   Check,
   Crosshair,
   Flame,
@@ -10,10 +11,16 @@ import {
   Lock,
   Shield,
   Sparkles,
+  Swords,
   Unlock,
   UserCheck,
   X,
 } from 'lucide-react';
+import {
+  CAMERA_PERSPECTIVES,
+  CAMERA_PERSPECTIVE_ORDER,
+  type CameraPerspective,
+} from '@/lib/settings';
 import {
   AGENT_SKINS,
   AGENT_SKIN_ORDER,
@@ -98,19 +105,24 @@ function ArmoryModal({
   selectedWeapon,
   minigunUnlocked,
   agentSkin,
+  cameraMode,
   onSelectWeapon,
   onSelectSkin,
+  onSelectCameraMode,
   onClose,
 }: {
   selectedWeapon: WeaponId;
   minigunUnlocked: boolean;
   agentSkin: AgentSkinId;
+  cameraMode: CameraPerspective;
   onSelectWeapon: (id: WeaponId) => void;
   onSelectSkin: (skin: AgentSkinId) => void;
+  onSelectCameraMode: (cam: CameraPerspective) => void;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<'weapons' | 'characters'>('weapons');
   const currentGun = WEAPONS[selectedWeapon];
+  const currentCam = CAMERA_PERSPECTIVES[cameraMode];
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -124,10 +136,10 @@ function ArmoryModal({
         <div className="modal-header">
           <div>
             <span className="modal-eyebrow">
-              TRUNG TÂM QUÂN KHÍ 3D · 7 VŨ KHÍ &amp; HỆ THỐNG NHÂN VẬT MỚI
+              TRUNG TÂM QUÂN KHÍ 3D · 7 VŨ KHÍ · 5 GÓC NHÌN NHÂN VẬT · 6 CHỦNG ĐỊCH
             </span>
             <h2>
-              <Crosshair size={22} /> KHO SÚNG &amp; NHÂN VẬT ĐẶC VỤ
+              <Crosshair size={22} /> KHO SÚNG, GÓC NHÌN &amp; NHÂN VẬT 3D
             </h2>
           </div>
           <button className="icon-close" onClick={onClose} aria-label="Đóng">
@@ -148,7 +160,7 @@ function ArmoryModal({
             className={tab === 'characters' ? 'active' : ''}
             onClick={() => setTab('characters')}
           >
-            <UserCheck size={14} /> NHÂN VẬT ĐẶC VỤ &amp; 5 CHỦNG ĐỊCH
+            <UserCheck size={14} /> NHÂN VẬT 3D, 5 GÓC NHÌN &amp; 6 CHỦNG ĐỊCH
           </button>
         </div>
 
@@ -181,7 +193,7 @@ function ArmoryModal({
                       </em>
                     ) : w.infiniteAmmo ? (
                       <em className="agc-badge vip">
-                        <Unlock size={10} /> ĐÃ MỞ KHÓA
+                        <Unlock size={10} /> ĐỘC QUYỀN NGƯỜI CHƠI
                       </em>
                     ) : (
                       <em className="agc-badge">{w.perkTag}</em>
@@ -220,7 +232,7 @@ function ArmoryModal({
                   {w.infiniteAmmo && (
                     <div className="agc-special-strip">
                       <HeartPulse size={12} /> HÚT MÁU +{w.lifesteal} HP ·{' '}
-                      <InfinityIcon size={12} /> KHÔNG CẦN NẠP ĐẠN
+                      <InfinityIcon size={12} /> BOT KHÔNG ĐƯỢC CẦM SÚNG NÀY
                     </div>
                   )}
                   {w.splashRadius > 0 && (
@@ -242,7 +254,32 @@ function ArmoryModal({
         ) : (
           <div className="armory-characters-view">
             <div className="char-section-title">
-              <Sparkles size={14} /> CHỌN BỘ GIÁP TAY ĐẶC VỤ 3D (GÓC NHÌN THỨ NHẤT)
+              <Camera size={14} /> CHỌN GÓC NHÌN NHÂN VẬT 3D (PHÍM TẮT [V] TRONG TRẬN)
+            </div>
+            <div className="perspective-cards-grid">
+              {CAMERA_PERSPECTIVE_ORDER.map(camId => {
+                const cam = CAMERA_PERSPECTIVES[camId];
+                const active = cameraMode === camId;
+                return (
+                  <button
+                    key={camId}
+                    type="button"
+                    className={`perspective-card ${active ? 'active' : ''}`}
+                    onClick={() => onSelectCameraMode(camId)}
+                  >
+                    <div className="pc-top">
+                      <em>{cam.badge}</em>
+                      {active && <Check size={13} />}
+                    </div>
+                    <b>{cam.label}</b>
+                    <span>{cam.description}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="char-section-title" style={{ marginTop: 16 }}>
+              <Sparkles size={14} /> CHỌN BỘ GIÁP ĐẶC VỤ TOÀN THÂN 3D (4 TRANG PHỤC ĐỘC BẢN)
             </div>
             <div className="agent-skins-grid">
               {AGENT_SKIN_ORDER.map(skinId => {
@@ -259,7 +296,12 @@ function ArmoryModal({
                     <div className="asc-swatches">
                       <i style={{ background: skin.suitColor }} />
                       <i style={{ background: skin.armorColor }} />
-                      <i style={{ background: skin.glowColor, boxShadow: `0 0 10px ${skin.glowColor}` }} />
+                      <i
+                        style={{
+                          background: skin.glowColor,
+                          boxShadow: `0 0 10px ${skin.glowColor}`,
+                        }}
+                      />
                     </div>
                     <div>
                       <small>{skin.role}</small>
@@ -275,8 +317,8 @@ function ArmoryModal({
               })}
             </div>
 
-            <div className="char-section-title" style={{ marginTop: 18 }}>
-              <Shield size={14} /> HỒ SƠ 5 CHỦNG LOẠI NHÂN VẬT ĐỊCH 3D MỚI
+            <div className="char-section-title" style={{ marginTop: 16 }}>
+              <Shield size={14} /> HỒ SƠ 6 CHỦNG ĐỊCH 3D · CẬN CHIẾN KIẾM &amp; 6 SÚNG KHÔNG CHÍ MẠNG
             </div>
             <div className="enemy-roster-grid">
               {BOT_ORDER.map(kind => {
@@ -289,13 +331,23 @@ function ArmoryModal({
                   >
                     <div className="erc-head">
                       <i style={{ background: b.glowColor }} />
-                      <b>{b.label}</b>
+                      <b>
+                        {b.label} {b.isMelee ? '⚔' : ''}
+                      </b>
                       <span>+{b.scoreValue} PTS</span>
                     </div>
                     <small>{b.roleTitle}</small>
                     <div className="erc-stats">
                       <span>MÁU: {b.maxHealth} HP</span>
-                      <span>TẦM BẮN: {b.fireRange}M</span>
+                      <span>
+                        {b.isMelee ? (
+                          <>
+                            <Swords size={11} /> CHÉM KIẾM {b.fireRange}M
+                          </>
+                        ) : (
+                          `6 SÚNG · KHÔNG CRIT`
+                        )}
+                      </span>
                     </div>
                   </div>
                 );
@@ -308,9 +360,9 @@ function ArmoryModal({
           <div className="selected-map-summary">
             <Crosshair size={16} />
             <span>
-              VŨ KHÍ XUẤT KÍCH: <strong>{currentGun.code}</strong> ({currentGun.label}) · GIÁP:{' '}
-              <strong>{AGENT_SKINS[agentSkin].label}</strong> · Nhấn <strong>[F]</strong> trong trận
-              để xoay ngắm súng!
+              VŨ KHÍ: <strong>{currentGun.code}</strong> · GÓC NHÌN:{' '}
+              <strong>{currentCam.shortLabel}</strong> ([V]) · GIÁP:{' '}
+              <strong>{AGENT_SKINS[agentSkin].label}</strong>
             </span>
           </div>
           <button type="button" className="tactical-btn primary" onClick={onClose}>

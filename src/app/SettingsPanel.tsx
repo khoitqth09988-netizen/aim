@@ -3,8 +3,11 @@
 import { memo } from 'react';
 import { Monitor, Sliders, Crosshair, X } from 'lucide-react';
 import {
+  CAMERA_PERSPECTIVES,
+  CAMERA_PERSPECTIVE_ORDER,
   CROSSHAIR_COLORS,
   DEFAULT_SETTINGS,
+  type CameraPerspective,
   type CrosshairStyle,
   type GameSettings,
   type GraphicsQuality,
@@ -36,9 +39,9 @@ function SettingsPanel({
       >
         <div className="modal-header">
           <div>
-            <span className="modal-eyebrow">CẤU HÌNH HỆ THỐNG · OFFLINE HDR ENGINE 6.0</span>
+            <span className="modal-eyebrow">CẤU HÌNH HỆ THỐNG · OFFLINE HDR ENGINE 7.0</span>
             <h2>
-              <Sliders size={22} /> ĐỒ HOẠ, ÂM THANH 3D &amp; ĐIỀU KHIỂN
+              <Sliders size={22} /> GÓC NHÌN 3D, ĐỒ HOẠ &amp; ÂM THANH
             </h2>
           </div>
           <button className="icon-close" onClick={onClose} aria-label="Đóng">
@@ -47,11 +50,47 @@ function SettingsPanel({
         </div>
 
         <div className="settings-columns">
-          {/* Column 1: Graphics, Agent Character & Environment */}
+          {/* Column 1: Camera Perspective, Agent Suit, Graphics & Map */}
           <div className="settings-section">
             <div className="section-label">
-              <Monitor size={14} /> ĐỒ HOẠ 3D, NHÂN VẬT &amp; BẢN ĐỒ
+              <Monitor size={14} /> 5 GÓC NHÌN NHÂN VẬT 3D, BỘ GIÁP &amp; BẢN ĐỒ
             </div>
+
+            <label className="settings-field">
+              <span>GÓC NHÌN NHÂN VẬT (PHÍM TẮT [V] TRONG TRẬN)</span>
+              <select
+                className="tactical-select"
+                value={settings.cameraMode}
+                onChange={e => patch({ cameraMode: e.target.value as CameraPerspective })}
+              >
+                {CAMERA_PERSPECTIVE_ORDER.map(camId => {
+                  const c = CAMERA_PERSPECTIVES[camId];
+                  return (
+                    <option key={camId} value={camId}>
+                      [{c.badge}] {c.label}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+
+            <label className="settings-field">
+              <span>BỘ GIÁP NHÂN VẬT ĐẶC VỤ 3D (4 TRANG PHỤC)</span>
+              <select
+                className="tactical-select"
+                value={settings.agentSkin}
+                onChange={e => patch({ agentSkin: e.target.value as GameSettings['agentSkin'] })}
+              >
+                {AGENT_SKIN_ORDER.map(skinId => {
+                  const s = AGENT_SKINS[skinId];
+                  return (
+                    <option key={skinId} value={skinId}>
+                      {s.label} — {s.role}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
 
             <label className="settings-field">
               <span>BẢN ĐỒ ĐẤU TRƯỜNG (11 MAP)</span>
@@ -65,24 +104,6 @@ function SettingsPanel({
                   return (
                     <option key={id} value={id}>
                       #{String(m.index).padStart(2, '0')} — {m.name} {m.isNew ? '(MỚI)' : ''}
-                    </option>
-                  );
-                })}
-              </select>
-            </label>
-
-            <label className="settings-field">
-              <span>BỘ GIÁP TAY ĐẶC VỤ 3D (AGENT SUIT)</span>
-              <select
-                className="tactical-select"
-                value={settings.agentSkin}
-                onChange={e => patch({ agentSkin: e.target.value as GameSettings['agentSkin'] })}
-              >
-                {AGENT_SKIN_ORDER.map(skinId => {
-                  const s = AGENT_SKINS[skinId];
-                  return (
-                    <option key={skinId} value={skinId}>
-                      {s.label} — {s.role}
                     </option>
                   );
                 })}
@@ -113,7 +134,7 @@ function SettingsPanel({
 
             <label className="settings-field">
               <span>
-                GÓC NHÌN CAMERA (FOV) <strong>{settings.fov}°</strong>
+                ĐỘ RỘNG ỐNG KÍNH (FOV) <strong>{settings.fov}°</strong>
               </span>
               <input
                 type="range"

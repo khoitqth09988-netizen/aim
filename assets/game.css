@@ -3142,8 +3142,20 @@ h1 em {
 
 .enemy-roster-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .enemy-roster-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .enemy-roster-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .enemy-roster-card {
@@ -3197,3 +3209,172 @@ h1 em {
 }
 
 
+
+/* =========================================================================
+   Character Camera Perspectives
+   ========================================================================= */
+.hud-cam-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(185, 248, 224, 0.32);
+  background: rgba(9, 22, 24, 0.62);
+  color: #b9f8e0;
+  font-family: 'Barlow Condensed', Arial, sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.1s ease;
+}
+
+.hud-cam-pill:hover {
+  background: rgba(105, 247, 198, 0.18);
+  border-color: var(--theme-accent);
+}
+
+.hud-cam-pill:active {
+  transform: scale(0.96);
+}
+
+.hud-cam-pill kbd {
+  font-family: 'Barlow Condensed', Arial, sans-serif;
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.cam-pill-btn {
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.1s ease;
+}
+
+.cam-pill-btn:hover {
+  background: rgba(105, 247, 198, 0.18);
+  border-color: var(--theme-accent);
+}
+
+.cam-pill-btn:active {
+  transform: scale(0.96);
+}
+
+.lobby-cam-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 4px;
+  border: 1px solid rgba(180, 235, 215, 0.16);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(9, 22, 24, 0.78), rgba(10, 34, 36, 0.78));
+}
+
+.lcb-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: 'Barlow Condensed', Arial, sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  color: #cfeee3;
+}
+
+.lcb-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.lcb-pills button {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(185, 248, 224, 0.28);
+  background: rgba(9, 22, 24, 0.55);
+  color: #9fcfbf;
+  font-family: 'Barlow Condensed', Arial, sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.lcb-pills button:hover {
+  background: rgba(105, 247, 198, 0.18);
+  border-color: var(--theme-accent);
+}
+
+.lcb-pills button.active {
+  background: var(--theme-accent);
+  border-color: var(--theme-accent);
+  color: #071915;
+}
+
+.perspective-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.perspective-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 12px 12px;
+  text-align: left;
+  border: 1px solid rgba(180, 235, 215, 0.16);
+  border-radius: 10px;
+  background: rgba(9, 20, 23, 0.82);
+  color: #e6fff5;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.1s ease;
+}
+
+.perspective-card:hover {
+  border-color: rgba(105, 247, 198, 0.55);
+  transform: translateY(-2px);
+}
+
+.perspective-card.active {
+  border-color: var(--theme-accent);
+  background: rgba(105, 247, 198, 0.12);
+}
+
+.perspective-card b {
+  font-family: 'Barlow Condensed', Arial, sans-serif;
+  font-size: 15px;
+  letter-spacing: 0.4px;
+  color: #ffffff;
+}
+
+.perspective-card span {
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: #8fafa4;
+}
+
+.pc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+
+.pc-top em {
+  font-style: normal;
+  font-family: 'Barlow Condensed', Arial, sans-serif;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: var(--theme-accent);
+}
+
+.perspective-card.active .pc-top em {
+  color: #071915;
+  background: var(--theme-accent);
+  padding: 1px 6px;
+  border-radius: 4px;
+}

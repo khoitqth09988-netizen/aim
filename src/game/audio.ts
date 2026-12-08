@@ -1,35 +1,30 @@
 import type { WeaponId } from '../shared/weapons.ts';
-import type { BotKind, PickupKind } from '../shared/bots.ts';
+import type { BotKind, BotLoadoutId, PickupKind } from '../shared/bots.ts';
 
 const SFX_SAMPLE_RATE = 32000;
 const BGM_SAMPLE_RATE = 24000;
 
+type SpatialPrefix =
+  | 'enemy_std'
+  | 'enemy_sniper'
+  | 'enemy_heavy'
+  | 'enemy_shotgun'
+  | 'enemy_plasma'
+  | 'enemy_katana'
+  | 'kill_std'
+  | 'kill_heavy'
+  | 'hurt';
+
 type SfxKey =
   | WeaponId
-  | 'enemy_std_l'
-  | 'enemy_std_c'
-  | 'enemy_std_r'
-  | 'enemy_sniper_l'
-  | 'enemy_sniper_c'
-  | 'enemy_sniper_r'
-  | 'enemy_heavy_l'
-  | 'enemy_heavy_c'
-  | 'enemy_heavy_r'
+  | `${SpatialPrefix}_${'l' | 'c' | 'r'}`
   | 'hit_body'
   | 'hit_lifesteal'
   | 'hit_head'
-  | 'kill_std_l'
-  | 'kill_std_c'
-  | 'kill_std_r'
-  | 'kill_heavy_l'
-  | 'kill_heavy_c'
-  | 'kill_heavy_r'
   | 'streak_2'
   | 'streak_3'
-  | 'hurt_l'
-  | 'hurt_c'
-  | 'hurt_r'
   | 'inspect'
+  | 'cam_switch'
   | 'ui_click'
   | 'unlock'
   | 'locked_err'
@@ -462,7 +457,7 @@ export class SoundEngine {
       };
 
       const registerSpatialTriplet = (
-        prefix: 'enemy_std' | 'enemy_sniper' | 'enemy_heavy' | 'kill_std' | 'kill_heavy' | 'hurt',
+        prefix: SpatialPrefix,
         voices: number,
         baseGain: number,
         durationSec: number,
@@ -504,7 +499,7 @@ export class SoundEngine {
         this.registerWavPool(w, wav, vCount, bGain);
       }
 
-      // 2. Spatialized Enemy Gunfire (Left / Center / Right)
+      // 2. Spatialized Enemy Attacks (6 Guns + Cyber-Katana Melee Slash — Left / Center / Right)
       registerSpatialTriplet('enemy_std', 3, 0.58, 0.1, t => {
         const f = 140 + 320 * Math.exp(-t * 38);
         return (Math.sin(2 * Math.PI * f * t) * 0.7 + fastRand() * 0.45) * Math.exp(-t * 28);
@@ -516,6 +511,24 @@ export class SoundEngine {
       registerSpatialTriplet('enemy_heavy', 3, 0.74, 0.17, t => {
         const f = 58 + 140 * Math.exp(-t * 24);
         return (Math.sin(2 * Math.PI * f * t) * 0.85 + fastRand() * 0.65) * Math.exp(-t * 17);
+      });
+      registerSpatialTriplet('enemy_shotgun', 2, 0.74, 0.18, t => {
+        const f = 68 + 165 * Math.exp(-t * 26);
+        return (Math.sin(2 * Math.PI * f * t) * 0.8 + fastRand() * 0.8) * Math.exp(-t * 16);
+      });
+      registerSpatialTriplet('enemy_plasma', 3, 0.66, 0.16, t => {
+        const sweep = 980 - 660 * (t / 0.16);
+        return (
+          (Math.sin(2 * Math.PI * sweep * t) * 0.72 + Math.sin(2 * Math.PI * sweep * 1.5 * t) * 0.35) *
+          Math.exp(-t * 19)
+        );
+      });
+      registerSpatialTriplet('enemy_katana', 3, 0.82, 0.22, t => {
+        const whoosh = fastRand() * Math.sin(Math.min(1, t / 0.08) * Math.PI) * 0.7;
+        const bladeRing =
+          (Math.sin(2 * Math.PI * 1840 * t) * 0.55 + Math.sin(2 * Math.PI * 2760 * t) * 0.35) *
+          Math.exp(-t * 18);
+        return (whoosh + bladeRing) * Math.exp(-t * 9);
       });
 
       // 3. Crisp Hitmarkers & 3D Kill Explosions + Streak Stingers
@@ -575,6 +588,11 @@ export class SoundEngine {
           return Math.sin(2 * Math.PI * 1280 * t2) * Math.exp(-t2 * 32) * 0.65;
         }
         return 0;
+      });
+
+      registerMono('cam_switch', 3, 0.56, 0.09, 0, t => {
+        const f = t < 0.045 ? 740 + t * 3600 : 1220;
+        return Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 36) * 0.85;
       });
 
       registerMono('ui_click', 3, 0.52, 0.045, 0, t => {
@@ -708,11 +726,7 @@ export class SoundEngine {
     }
   }
 
-  private triggerSpatial(
-    prefix: 'enemy_std' | 'enemy_sniper' | 'enemy_heavy' | 'kill_std' | 'kill_heavy' | 'hurt',
-    pan: number,
-    gainScale = 1.0,
-  ): void {
+  private triggerSpatial(prefix: SpatialPrefix, pan: number, gainScale = 1.0): void {
     const suffix = pan < -0.25 ? 'l' : pan > 0.25 ? 'r' : 'c';
     this.triggerClip(`${prefix}_${suffix}` as SfxKey, gainScale, 0.04);
   }
@@ -780,13 +794,35 @@ export class SoundEngine {
   }
 
   playEnemyShot(kind: BotKind, pan = 0): void {
-    if (kind === 'phantom') {
+    if (kind === 'ronin') {
+      this.triggerSpatial('enemy_katana', pan);
+    } else if (kind === 'phantom') {
       this.triggerSpatial('enemy_sniper', pan);
     } else if (kind === 'heavy') {
       this.triggerSpatial('enemy_heavy', pan);
     } else {
       this.triggerSpatial('enemy_std', pan);
     }
+  }
+
+  playEnemyAttack(loadout: BotLoadoutId, pan = 0): void {
+    if (loadout === 'katana') {
+      this.triggerSpatial('enemy_katana', pan);
+    } else if (loadout === 'shotgun') {
+      this.triggerSpatial('enemy_shotgun', pan);
+    } else if (loadout === 'dmr') {
+      this.triggerSpatial('enemy_sniper', pan);
+    } else if (loadout === 'plasma') {
+      this.triggerSpatial('enemy_plasma', pan);
+    } else if (loadout === 'revolver') {
+      this.triggerSpatial('enemy_heavy', pan, 0.88);
+    } else {
+      this.triggerSpatial('enemy_std', pan, loadout === 'smg' ? 0.85 : 1.0);
+    }
+  }
+
+  playCameraSwitch(): void {
+    this.triggerClip('cam_switch');
   }
 
   playHit(headshot: boolean, lifesteal = false): void {
