@@ -13,7 +13,7 @@ import {
   type GraphicsQuality,
 } from '@/lib/settings';
 import { AGENT_SKINS, AGENT_SKIN_ORDER } from '@/shared/bots';
-import { ARENA_MAPS, MAP_ORDER } from '@/shared/maps';
+import { ARENA_MAPS, MAP_ORDER, MECHANIC_META } from '@/shared/maps';
 
 function SettingsPanel({
   settings,
@@ -75,7 +75,7 @@ function SettingsPanel({
             </label>
 
             <label className="settings-field">
-              <span>BỘ GIÁP NHÂN VẬT ĐẶC VỤ 3D (4 TRANG PHỤC)</span>
+              <span>BỘ GIÁP NHÂN VẬT ĐẶC VỤ 3D (5 TRANG PHỤC)</span>
               <select
                 className="tactical-select"
                 value={settings.agentSkin}
@@ -93,7 +93,7 @@ function SettingsPanel({
             </label>
 
             <label className="settings-field">
-              <span>BẢN ĐỒ ĐẤU TRƯỜNG (11 MAP)</span>
+              <span>BẢN ĐỒ ĐẤU TRƯỜNG (12 MAP · MỌI MAP CÓ CƠ CHẾ RIÊNG)</span>
               <select
                 className="tactical-select"
                 value={settings.mapId}
@@ -109,6 +109,20 @@ function SettingsPanel({
                 })}
               </select>
             </label>
+
+            {(() => {
+              const m = ARENA_MAPS[settings.mapId];
+              const mec = MECHANIC_META[m.mechanic];
+              return (
+                <div className="mechanic-info">
+                  <div className="mechanic-info-head">
+                    <span className="mechanic-badge">⚙ {mec.shortLabel}</span>
+                    <span>{m.combatTag}</span>
+                  </div>
+                  <p>{mec.description}</p>
+                </div>
+              );
+            })()}
 
             <div className="settings-field">
               <span>CHẤT LƯỢNG ĐỒ HOẠ (INSTANCED GPU PRESET)</span>
@@ -147,6 +161,14 @@ function SettingsPanel({
             </label>
 
             <div className="settings-toggles">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={settings.christmasEvent}
+                  onChange={e => patch({ christmasEvent: e.target.checked })}
+                />
+                <span>🎅 EVENT GIÁNG SINH — TƯỞNG TRÚC, TƯỢNG GIẢI & BLIZZARD</span>
+              </label>
               <label>
                 <input
                   type="checkbox"

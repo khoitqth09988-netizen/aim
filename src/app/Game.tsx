@@ -46,7 +46,7 @@ import SettingsPanel from './SettingsPanel';
 import TouchControls, { type TouchBridge } from './TouchControls';
 import { SoundEngine } from '@/game/audio';
 import { renderRadar, type RadarEntity } from '@/game/radar';
-import { createArenaWorld, type BotActor } from '@/game/world';
+import { createArenaWorld, type BotActor, type MechanicState } from '@/game/world';
 import {
   computeCareerProfile,
   computeMatchXp,
@@ -164,6 +164,7 @@ export default function Game() {
     applyMap: (m: MapId) => void;
     applyAgentSkin: (s: AgentSkinId) => void;
     applyEnemyHighlight: (enabled: boolean) => void;
+    setChristmasEvent: (enabled: boolean) => void;
   } | null>(null);
 
   const soundRef = useRef<SoundEngine | null>(null);
@@ -254,6 +255,7 @@ export default function Game() {
     const prevMap = settingsRef.current.mapId;
     const prevSkin = settingsRef.current.agentSkin;
     const prevCam = settingsRef.current.cameraMode;
+    const prevChristmas = settingsRef.current.christmasEvent;
     const wasMuted = settingsRef.current.muted;
     const prevVol = settingsRef.current.volume;
     const clean = writeSettings(next);
@@ -274,6 +276,9 @@ export default function Game() {
     }
     if (clean.mapId !== prevMap) {
       gameRef.current?.applyMap(clean.mapId);
+    }
+    if (clean.christmasEvent !== prevChristmas) {
+      gameRef.current?.setChristmasEvent(clean.christmasEvent);
     }
   }, []);
 
@@ -306,6 +311,7 @@ export default function Game() {
     gameRef.current?.applyAgentSkin(loadedSettings.agentSkin);
     gameRef.current?.syncCameraMode(loadedSettings.cameraMode);
     gameRef.current?.applyMap(loadedSettings.mapId);
+    gameRef.current?.setChristmasEvent(loadedSettings.christmasEvent);
     queueMicrotask(() => {
       setSettings(loadedSettings);
       setSavedScores(loadedScores);
@@ -422,6 +428,27 @@ export default function Game() {
     let currentTarget: TargetEnemyReadout | null = null;
     let frame = 0;
     let disposed = false;
+
+    // Active per-map mechanic state (updated each frame; read by shoot() & bot AI)
+    let activeMec: MechanicState = {
+      mechanic: 'power_core',
+      zones: [],
+      gravityMult: 1,
+      slowFactor: 1,
+      hazardDamagePerSec: 0,
+      playerBuff: null,
+      overdrive: false,
+      sanctuary: false,
+      botEngageMult: 1,
+      reconHighlight: false,
+      buffChargeProgress: 0,
+      bellRinging: false,
+      blizzardActive: false,
+    };
+    let mecPrevBell = false;
+    let mecPrevBlizzard = false;
+    let mecReconOn = false;
+    let presentBuffTimer = 0;
 
     // Smooth Spring-Arm 3rd-Person Camera Interpolators
     let camSideCur = 0.68;
@@ -748,6 +775,24 @@ export default function Game() {
 
     initBotsForMode(gameModeRef.current);
 
+    function spawnPresentPickup(): void {
+      if (pickups.length >= 8) return;
+      const half = currentMap.halfSize - 2.5;
+      // Try a few random spots until one isn't buried inside cover.
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const x = (Math.random() - 0.5) * 2 * half;
+        const z = (Math.random() - 0.5) * 2 * half;
+        const blocked = currentMap.coverBlocks.some(
+          cb => Math.abs(x - cb.x) < cb.w / 2 + 1.0 && Math.abs(z - cb.z) < cb.d / 2 + 1.0,
+        );
+        if (!blocked) {
+          pickups.push({ id: pickupSeq++, kind: 'present', x, z });
+          showBanner('🎁 HỘP QUÀ GIÁNG SINH XUẤT HIỆN!', 1400);
+          return;
+        }
+      }
+    }
+
     function applyMap(nextMapId: MapId) {
       currentMap = world.loadMap(nextMapId);
       if (state !== 'playing') {
@@ -992,7 +1037,8 @@ export default function Game() {
 
     function shoot(now: number) {
       const spec = WEAPONS[data.weapon];
-      if (state !== 'playing' || data.reloading || now - lastShot < spec.cooldownSec) {
+      const fireRateMult = activeMec.playerBuff?.fireRateMult ?? 1;
+      if (state !== 'playing' || data.reloading || now - lastShot < spec.cooldownSec / fireRateMult) {
         return;
       }
       if (!spec.auto && !triggerReleased) return;
@@ -1094,7 +1140,14 @@ export default function Game() {
           const botIdx = validBotHit.object.userData.botIndex as number;
           const bot = bots[botIdx];
           const zone = (validBotHit.object.userData.hitbox as HitboxZone) || 'body';
-          const dmg = computeDamage(spec.damage, zone);
+          const dmg = Math.max(
+            1,
+            Math.round(
+              computeDamage(spec.damage, zone) *
+                (activeMec.playerBuff?.damageMult ?? 1) *
+                (presentBuffTimer > 0 ? 1.3 : 1),
+            ),
+          );
           const isHs = zone === 'head';
 
           world.spawnImpact(
@@ -1417,6 +1470,7 @@ export default function Game() {
       applyMap,
       applyAgentSkin: skinId => world.applyAgentSkin(skinId),
       applyEnemyHighlight: enabled => world.setEnemyHighlight(enabled),
+      setChristmasEvent: enabled => world.setChristmasEvent(enabled),
     };
 
     function animate(timestamp?: number) {
@@ -1437,11 +1491,55 @@ export default function Game() {
       const nowSec = performance.now() * 0.001;
       world.updateEffects(dt, state === 'playing' ? elapsed : nowSec);
 
-      if (state === 'playing') {
-        elapsed += dt;
-        data.time = elapsed;
+        if (state === 'playing') {
+          elapsed += dt;
+          data.time = elapsed;
 
-        if (data.streak > 0 && elapsed - lastKillAt > 4.5) {
+          // Snapshot the current map's distinct mechanic and apply its effects.
+          activeMec = world.getMechanicState(playerX, playerZ);
+
+          // SFX transitions for bell blessing & blizzard
+          if (activeMec.bellRinging && !mecPrevBell) sound.playBell();
+          if (activeMec.blizzardActive && !mecPrevBlizzard) sound.playBlizzard();
+          mecPrevBell = activeMec.bellRinging;
+          mecPrevBlizzard = activeMec.blizzardActive;
+
+          // Recon glow: force-highlight all enemies during the sweep, then restore.
+          if (activeMec.reconHighlight && !mecReconOn) {
+            world.setEnemyHighlight(true);
+            mecReconOn = true;
+          } else if (!activeMec.reconHighlight && mecReconOn) {
+            world.setEnemyHighlight(settingsRef.current.enemyHighlight);
+            mecReconOn = false;
+          }
+
+          // Christmas gift powerup drops
+          if (world.consumePresentSpawn()) {
+            spawnPresentPickup();
+          }
+
+          // Hazard damage (lava eruption / lava moat) while standing in a hazard zone
+          if (activeMec.hazardDamagePerSec > 0 && state === 'playing') {
+            const before = data.health;
+            data.health = Math.max(0, data.health - activeMec.hazardDamagePerSec * dt);
+            if (data.health < before && data.health <= 0) {
+              finishMatch(false);
+            } else if (data.health < before) {
+              flashHurt(0);
+            }
+          }
+
+          // Christmas gift damage buff expiry
+          if (presentBuffTimer > 0) presentBuffTimer -= dt;
+
+          // Sanctuary heal (bell blessing): slowly recover health in the temple zone
+          if (activeMec.sanctuary && data.health < 100) {
+            const beforeHeal = data.health;
+            data.health = Math.min(100, data.health + 6 * dt);
+            if (data.health > beforeHeal) publish(true);
+          }
+
+          if (data.streak > 0 && elapsed - lastKillAt > 4.5) {
           data.streak = 0;
         }
 
@@ -1473,7 +1571,7 @@ export default function Game() {
 
         if (playerFootY > 0 || verticalVel !== 0) {
           playerFootY += verticalVel * dt;
-          verticalVel -= GRAVITY * dt;
+          verticalVel -= GRAVITY * activeMec.gravityMult * dt;
           if (playerFootY <= 0) {
             playerFootY = 0;
             verticalVel = 0;
@@ -1499,13 +1597,14 @@ export default function Game() {
         const normStrafe = mag > 1 ? rawStrafe / mag : rawStrafe;
 
         const sprinting = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && !crouching && !ads;
-        const baseSpeed = crouching
-          ? 3.1
-          : ads
-            ? 5.4 * activeSpec.adsMoveMult
-            : sprinting
-              ? 8.1
-              : 5.4;
+        const baseSpeed =
+          (crouching
+            ? 3.1
+            : ads
+              ? 5.4 * activeSpec.adsMoveMult
+              : sprinting
+                ? 8.1
+                : 5.4) * activeMec.slowFactor;
 
         const cosYaw = Math.cos(yaw);
         const sinYaw = Math.sin(yaw);
@@ -1628,6 +1727,10 @@ export default function Game() {
             if (p.kind === 'medkit') {
               if (data.medkits < 5) data.medkits++;
               else data.health = Math.min(100, data.health + 25);
+            } else if (p.kind === 'present') {
+              // Christmas gift: big heal + temporary damage buff
+              data.health = Math.min(100, data.health + 40);
+              presentBuffTimer = 8;
             } else {
               data.ammos = createFullAmmoMap();
               data.ammo = data.ammos[data.weapon];
@@ -1636,12 +1739,14 @@ export default function Game() {
               world.updateWeaponAmmoBar(data.ammo, curSpec.magazine, curSpec.infiniteAmmo);
               data.health = Math.min(100, data.health + 15);
             }
-            data.points += 50;
+            data.points += p.kind === 'present' ? 75 : 50;
             sound.playPickup(p.kind);
             showBanner(
               p.kind === 'medkit'
                 ? '✚ TIẾP TẾ BỘ CỨU THƯƠNG (+50 PTS)'
-                : '⚡ ĐẦY ĐẠN TOÀN BỘ 7 VŨ KHÍ & +15 HP',
+                : p.kind === 'present'
+                  ? '🎁 HỘP QUÀ GIÁNG SINH · +40 HP & BỘI SÁT THƯƠNG (+75 PTS)'
+                  : '⚡ ĐẦY ĐẠN TOÀN BỘ 7 VŨ KHÍ & +15 HP',
               1700,
             );
             publish(true);
@@ -1827,7 +1932,7 @@ export default function Game() {
           bot.cooldown -= dt;
           const effectiveRange = botSpec.isMelee
             ? botSpec.fireRange
-            : botSpec.fireRange * wepTune.rangeMult;
+            : botSpec.fireRange * wepTune.rangeMult * activeMec.botEngageMult;
 
           if (dist <= effectiveRange && bot.cooldown <= 0) {
             bot.cooldown =

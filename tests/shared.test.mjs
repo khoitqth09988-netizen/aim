@@ -8,7 +8,7 @@ import {
   moveWithSlide,
   steerTowardTarget,
 } from '../src/shared/arena.ts';
-import { ARENA_MAPS, MAP_ORDER, isMapId } from '../src/shared/maps.ts';
+import { ARENA_MAPS, MAP_ORDER, MECHANIC_META, isMapId } from '../src/shared/maps.ts';
 import {
   SECRET_WEAPON_PASSCODE,
   UNLOCKED_WEAPON_ORDER,
@@ -51,11 +51,13 @@ import {
 import { SoundEngine, synthesizeBgmLoopWav, synthesizeWeaponPcm } from '../src/game/audio.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
-test('all 11 maps (including 10 brand-new maps) have valid non-colliding spawns and cover geometry', () => {
-  assert.equal(MAP_ORDER.length, 11);
+test('all 12 maps (including the Christmas village) have valid non-colliding spawns, cover & a distinct mechanic', () => {
+  assert.equal(MAP_ORDER.length, 12);
   const newMaps = MAP_ORDER.filter(id => ARENA_MAPS[id].isNew);
-  assert.equal(newMaps.length, 10);
+  assert.equal(newMaps.length, 11);
+  assert.equal(isMapId('noel_village'), true);
 
+  const seenMechanics = new Set();
   for (const id of MAP_ORDER) {
     assert.equal(isMapId(id), true);
     const spec = ARENA_MAPS[id];
@@ -66,6 +68,15 @@ test('all 11 maps (including 10 brand-new maps) have valid non-colliding spawns 
       spec.cloudIntensity >= 0 && spec.cloudIntensity <= 1,
       `${id} has valid cloudIntensity`,
     );
+
+    // Every map owns a distinct mechanic with valid metadata & zones
+    assert.ok(MECHANIC_META[spec.mechanic], `${id} has valid mechanic metadata`);
+    assert.ok(!seenMechanics.has(spec.mechanic), `${id} mechanic '${spec.mechanic}' must be unique`);
+    seenMechanics.add(spec.mechanic);
+    for (const z of spec.mechanicZones) {
+      assert.ok(z.r > 0, `${id} mechanic zone has positive radius`);
+      assert.ok(['buff', 'hazard', 'slow', 'overdrive', 'sanctuary'].includes(z.kind), `${id} zone kind valid`);
+    }
 
     const [px, pz] = spec.playerSpawn;
     assert.equal(
@@ -199,7 +210,7 @@ test('7-weapon arsenal, AoE plasma splash, revolver, SMG, and Vulcan-X6 passcode
   assert.equal(limbHit?.zone, 'limb');
 });
 
-test('6 character classes (incl. melee ronin), 4 agent skins, BGM settings, and career XP progression validate', () => {
+test('6 character classes (incl. melee ronin), 5 agent skins (incl. Noel Santa), BGM settings, and career XP progression validate', () => {
   assert.equal(BOT_ORDER.length, 6);
   assert.ok(BOT_ORDER.includes('ronin'));
   assert.equal(BOT_SPECS.ronin.isMelee, true);
@@ -207,7 +218,8 @@ test('6 character classes (incl. melee ronin), 4 agent skins, BGM settings, and 
   assert.ok(BOT_SPECS.phantom.fireRange > BOT_SPECS.striker.fireRange);
   assert.ok(BOT_SPECS.warden.maxHealth > BOT_SPECS.striker.maxHealth);
   assert.ok(BOT_SPECS.ronin.stopDistance < BOT_SPECS.striker.stopDistance);
-  assert.equal(AGENT_SKIN_ORDER.length, 4);
+  assert.equal(AGENT_SKIN_ORDER.length, 5);
+  assert.equal(AGENT_SKIN_ORDER.includes('noel_santa'), true);
   for (const skinId of AGENT_SKIN_ORDER) {
     assert.equal(isAgentSkinId(skinId), true);
     assert.ok(AGENT_SKINS[skinId].glowColor.startsWith('#'));
@@ -287,6 +299,10 @@ test('6 character classes (incl. melee ronin), 4 agent skins, BGM settings, and 
   assert.equal(clean.bgmEnabled, false);
   assert.equal(clean.enemyHighlight, true);
   assert.equal(clean.showDamageNumbers, false);
+  // Christmas event defaults to enabled and is sanitizeable
+  assert.equal(clean.christmasEvent, true);
+  assert.equal(DEFAULT_SETTINGS.christmasEvent, true);
+  assert.equal(sanitizeSettings({ christmasEvent: false }).christmasEvent, false);
 });
 
 test('bots wield all weapons except the 6-barrel minigun and always attack non-critically', () => {
@@ -478,11 +494,14 @@ test('PCM WAV weapon gunshots, dual BGM loops, SoundEngine HTMLAudio pools, and 
     engine.playReloadDone();
     engine.playFootstep(true);
     engine.playHurt(0.6);
+    engine.playBell();
+    engine.playPresent();
+    engine.playBlizzard();
     engine.setCombatState(false);
     engine.dispose();
 
     assert.ok(loopPlays >= 2, 'Both Lobby and Combat BGM tracks must play');
-    assert.ok(playCalls >= 22, 'All 7 weapons and combat SFX must play');
+    assert.ok(playCalls >= 25, 'All 7 weapons, combat SFX & Christmas SFX must play');
     assert.equal(revokedBlobs, createdBlobs, 'All Blob URLs must be revoked on dispose');
   } finally {
     globalThis.window = prevWin;

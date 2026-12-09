@@ -22,6 +22,8 @@ export type MapBuildContext = {
   facadeTex: THREE.CanvasTexture;
   coverLib: LazyCoverLibrary;
   floorLib: LazyFloorLibrary;
+  /** Christmas event active — adds seasonal decor to every map. */
+  christmas: boolean;
 };
 
 export type BuiltMapRuntime = {
@@ -49,6 +51,7 @@ export function buildDetailedArenaMap(
     secondaryGlow,
     aoShadowTex,
     facadeTex,
+    christmas,
   } = ctx;
 
   const ownedGeometries = new Set<THREE.BufferGeometry>();
@@ -663,6 +666,101 @@ export function buildDetailedArenaMap(
   });
 
   // =========================================================================
+  // 3b. Christmas Event Decor (Seasonal overlay on every map + full village)
+  // =========================================================================
+  const christmasRed = localMat('#d62828', { roughness: 0.5 });
+  const christmasGreen = localMat('#1f7a3a', { roughness: 0.6 });
+  const christmasGold = localMat('#f5c451', { metalness: 0.7, roughness: 0.3 });
+  const giftMat = localMat('#2e7d52', { roughness: 0.55 });
+  const giftRibbonGold = localMat('#f5c451', { metalness: 0.6, roughness: 0.3 });
+
+  // Subtle snow tint overlay tinting the ground a frosty white across all maps.
+  if (christmas) {
+    const snowTintMat = new THREE.MeshBasicMaterial({
+      color: '#eef4fb',
+      transparent: true,
+      opacity: spec.id === 'noel_village' ? 0.18 : 0.06,
+      depthWrite: false,
+    });
+    mapMaterials.push(snowTintMat);
+    const snowTint = addMesh(new THREE.PlaneGeometry(span * 1.2, span * 1.2), snowTintMat, 0, 0.012, 0, mapGroup, false, false);
+    snowTint.rotation.x = -Math.PI / 2;
+  }
+
+  if (christmas && spec.id !== 'noel_village') {
+    // Festive wreaths hanging on perimeter walls + overhead string lights.
+    for (const sx of [-1, 1]) {
+      for (let z = -spec.halfSize + 4; z <= spec.halfSize - 4; z += 7) {
+        addMesh(new THREE.TorusGeometry(0.42, 0.07, 8, 16), christmasGreen, sx * (wallEdge - 0.4), 3.4, z, mapGroup, false, false);
+      }
+      for (let z = -spec.halfSize + 2; z <= spec.halfSize - 2; z += 3.4) {
+        box(0.1, 0.1, 0.1, christmasGold, sx * (wallEdge - 0.6), 7.6, z, mapGroup, false);
+      }
+    }
+    for (const sz of [-1, 1]) {
+      for (let x = -spec.halfSize + 4; x <= spec.halfSize - 4; x += 7) {
+        addMesh(new THREE.TorusGeometry(0.42, 0.07, 8, 16), christmasGreen, x, 3.4, sz * (wallEdge - 0.4), mapGroup, false, false);
+      }
+      for (let x = -spec.halfSize + 2; x <= spec.halfSize - 2; x += 3.4) {
+        box(0.1, 0.1, 0.1, christmasGold, x, 7.6, sz * (wallEdge - 0.6), mapGroup, false);
+      }
+    }
+  }
+
+  if (spec.id === 'noel_village') {
+    // Full Christmas village: toy-shop houses, a giant decorated tree, snowmen & gift boxes.
+    const houseMat = localMat('#8a3b3b', { roughness: 0.7 });
+    const houseRoofMat = localMat('#5a2a2a', { roughness: 0.65 });
+    const houseSpots = [
+      [-16, -14], [16, -14], [-16, 13], [16, 13],
+      [-20, 0], [20, 0],
+    ];
+    for (const [hx, hz] of houseSpots) {
+      const w = 4.2;
+      const d = 4.2;
+      const h = 3.0;
+      box(w, h, d, houseMat, hx, h / 2, hz, mapGroup, true);
+      cone(w * 0.78, 2.0, 4, houseRoofMat, hx, h + 1.0, hz);
+      box(0.5, 0.5, 0.1, christmasGold, hx, 1.0, hz + d / 2 + 0.02, mapGroup, false);
+      // Lit window
+      box(0.7, 0.7, 0.05, accentGlow, hx, 1.7, hz + d / 2 + 0.03, mapGroup, false);
+    }
+    // Giant decorated Christmas tree at the north end
+    const treeTrunk = cyl(0.5, 0.7, 2.4, 8, christmasGreen, 0, 1.2, -spec.halfSize + 4);
+    for (let tier = 0; tier < 4; tier++) {
+      const r = 2.6 - tier * 0.5;
+      const y = 2.6 + tier * 1.7;
+      cone(r, 2.2, 9, christmasGreen, 0, y, -spec.halfSize + 4);
+      for (let s = 0; s < 6; s++) {
+        const a = (s / 6) * Math.PI * 2 + tier;
+        addMesh(
+          new THREE.SphereGeometry(0.14, 8, 6),
+          s % 2 ? christmasGold : accentGlow,
+          Math.sin(a) * (r - 0.3),
+          y,
+          Math.cos(a) * (r - 0.3),
+          mapGroup,
+          false,
+          false,
+        );
+      }
+    }
+    addMesh(new THREE.OctahedronGeometry(0.45, 0), christmasGold, 0, 2.6 + 4 * 1.7 + 1.1, -spec.halfSize + 4, mapGroup, false, false);
+    // Gift boxes scattered as static decor (visual; gameplay gifts spawn dynamically)
+    for (const [gx, gz, s] of [[-5, -5, 0.7], [6, -4, 0.8], [-7, 6, 0.6], [7, 7, 0.75], [0, 12, 0.65]]) {
+      rbox(s, s, s, 0.08, giftMat, gx, s / 2, gz, mapGroup, true);
+      box(s * 0.18, s, s * 0.18, giftRibbonGold, gx, s / 2, gz, mapGroup, false);
+      box(s, s * 0.18, s * 0.18, giftRibbonGold, gx, s / 2, gz, mapGroup, false);
+    }
+    // Festive wreaths + string lights around the village walls
+    for (const sx of [-1, 1]) {
+      for (let z = -spec.halfSize + 4; z <= spec.halfSize - 4; z += 5) {
+        addMesh(new THREE.TorusGeometry(0.45, 0.08, 8, 16), christmasGreen, sx * (wallEdge - 0.4), 3.0, z, mapGroup, false, false);
+      }
+    }
+  }
+
+  // =========================================================================
   // 4. Spectacular 360° Biome Skylines, Mountains, Cranes, Trees & Landmarks!
   // =========================================================================
   let spinGroup: THREE.Group | null = new THREE.Group();
@@ -985,6 +1083,14 @@ export function buildDetailedArenaMap(
     addMesh(new THREE.TorusGeometry(1.75, 0.09, 12, 48), accentGlow, 0, 0, 0, spinGroup, false, false);
     const t2 = addMesh(new THREE.TorusGeometry(1.2, 0.07, 12, 36), secondaryGlow, 0, 0, 0, spinGroup, false, false);
     t2.rotation.x = Math.PI / 2;
+  } else if (spec.landmark === 'noel_tree') {
+    // Glowing snowflake ornament above the central Noel pad
+    addMesh(new THREE.TorusGeometry(1.5, 0.08, 12, 42), christmasGreen, 0, 0, 0, spinGroup, false, false).rotation.x = Math.PI / 2;
+    addMesh(new THREE.OctahedronGeometry(0.5, 0), christmasGold, 0, 0.1, 0, spinGroup, false, false);
+    for (let s = 0; s < 6; s++) {
+      const a = (s / 6) * Math.PI * 2;
+      addMesh(new THREE.OctahedronGeometry(0.12, 0), accentGlow, Math.sin(a) * 1.0, 0, Math.cos(a) * 1.0, spinGroup, false, false);
+    }
   } else {
     const hMesh = addMesh(new THREE.TorusGeometry(1.5, 0.08, 12, 42), accentGlow, 0, 0, 0, spinGroup, false, false);
     hMesh.rotation.x = Math.PI / 2;

@@ -98,6 +98,7 @@ export type GameSettings = {
   quality: GraphicsQuality;
   theme: ArenaTheme;
   mapId: MapId;
+  christmasEvent: boolean;
   enemyHighlight: boolean;
   showMinimap: boolean;
   showDamageNumbers: boolean;
@@ -105,7 +106,7 @@ export type GameSettings = {
   touchControls: boolean;
 };
 
-export const SETTINGS_KEY = 'aimforge-settings-v5';
+export const SETTINGS_KEY = 'aimforge-settings-v6';
 
 export const CROSSHAIR_COLORS: readonly { value: string; label: string }[] = [
   { value: '#b9f8d5', label: 'NGỌC LỤC' },
@@ -128,6 +129,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   quality: 'ultra',
   theme: 'cyber',
   mapId: 'sector07',
+  christmasEvent: true,
   enemyHighlight: true,
   showMinimap: true,
   showDamageNumbers: true,
@@ -184,6 +186,10 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     quality,
     theme,
     mapId,
+    christmasEvent:
+      typeof input.christmasEvent === 'boolean'
+        ? input.christmasEvent
+        : DEFAULT_SETTINGS.christmasEvent,
     enemyHighlight:
       typeof input.enemyHighlight === 'boolean'
         ? input.enemyHighlight
@@ -205,8 +211,21 @@ export function sanitizeSettings(raw: unknown): GameSettings {
 export function readSettings(): GameSettings {
   if (typeof window === 'undefined') return { ...DEFAULT_SETTINGS };
   try {
-    const v5 = localStorage.getItem(SETTINGS_KEY);
-    if (v5) return sanitizeSettings(JSON.parse(v5));
+    const v6 = localStorage.getItem(SETTINGS_KEY);
+    if (v6) return sanitizeSettings(JSON.parse(v6));
+
+    // Migrate from v5 (pre-Christmas-event saves) — enable the event by default.
+    const v5 = localStorage.getItem('aimforge-settings-v5');
+    if (v5) {
+      const parsed = JSON.parse(v5) as Record<string, unknown>;
+      const migrated = sanitizeSettings({ ...parsed, christmasEvent: true });
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
+      } catch {
+        /* ignore */
+      }
+      return migrated;
+    }
 
     const v4 = localStorage.getItem('aimforge-settings-v4');
     if (v4) {

@@ -16,8 +16,16 @@ import {
   type BotKind,
   type BotLoadoutId,
   type PickupData,
+  type PickupKind,
 } from '../shared/bots.ts';
-import { ARENA_MAPS, type ArenaMapSpec, type MapId } from '../shared/maps.ts';
+import {
+  ARENA_MAPS,
+  type ArenaMapSpec,
+  type MapId,
+  type MapMechanic,
+  type MechanicZone,
+  type MechanicZoneKind,
+} from '../shared/maps.ts';
 import type { HitboxZone, WeaponId } from '../shared/weapons.ts';
 import type { CameraPerspective, GraphicsQuality } from '../lib/settings.ts';
 import { buildDetailedArenaMap, type BuiltMapRuntime } from './mapBuilder.ts';
@@ -160,7 +168,7 @@ type PooledPopup = {
   active: boolean;
 };
 
-type PickupVisual = { id: number; kind: 'medkit' | 'ammo'; group: THREE.Group };
+type PickupVisual = { id: number; kind: PickupKind; group: THREE.Group };
 
 function drawBotHpBar(
   canvas: HTMLCanvasElement,
@@ -200,6 +208,54 @@ function drawBotHpBar(
   ctx.fillRect(bx, by, Math.max(3, Math.round(bw * Math.max(0, Math.min(1, ratio)))), bh);
 }
 
+/** Soft round snowflake sprite texture for the Christmas snow particle system. */
+function createSnowflakeTexture(): THREE.Texture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.4, 'rgba(255,255,255,0.85)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Active gameplay-affecting state for the current map's distinct mechanic. */
+export type MechanicPlayerBuff = {
+  damageMult: number;
+  fireRateMult: number;
+  duration: number;
+};
+
+export type ActiveMechanicZone = {
+  x: number;
+  z: number;
+  r: number;
+  kind: MechanicZoneKind;
+};
+
+export type MechanicState = {
+  mechanic: MapMechanic;
+  zones: ActiveMechanicZone[];
+  gravityMult: number;
+  slowFactor: number;
+  hazardDamagePerSec: number;
+  playerBuff: MechanicPlayerBuff | null;
+  overdrive: boolean;
+  sanctuary: boolean;
+  botEngageMult: number;
+  reconHighlight: boolean;
+  buffChargeProgress: number;
+  bellRinging: boolean;
+  blizzardActive: boolean;
+};
+
 export function createArenaWorld(mount: HTMLElement) {
   const renderer = new THREE.WebGLRenderer({
     antialias: true,
@@ -217,6 +273,7 @@ export function createArenaWorld(mount: HTMLElement) {
   const scene = new THREE.Scene();
   let activeMapSpec: ArenaMapSpec = ARENA_MAPS.sector07;
   let enemyHighlightEnabled = true;
+  let christmasEnabled = true;
 
   const fog = new THREE.FogExp2(activeMapSpec.fogColor, activeMapSpec.fogDensity);
   scene.fog = fog;
@@ -529,6 +586,32 @@ export function createArenaWorld(mount: HTMLElement) {
   const motes = new THREE.Points(moteGeo, moteMat);
   scene.add(motes);
 
+  // Christmas Event: dedicated falling-snow particle system (toggled by event).
+  const snowCount = 220;
+  const snowPositions = new Float32Array(snowCount * 3);
+  for (let i = 0; i < snowCount; i++) {
+    snowPositions[i * 3] = (Math.random() - 0.5) * 70;
+    snowPositions[i * 3 + 1] = Math.random() * 16;
+    snowPositions[i * 3 + 2] = (Math.random() - 0.5) * 70;
+  }
+  const snowGeo = new THREE.BufferGeometry();
+  const snowAttr = new THREE.BufferAttribute(snowPositions, 3);
+  snowAttr.setUsage(THREE.DynamicDrawUsage);
+  snowGeo.setAttribute('position', snowAttr);
+  const snowMat = new THREE.PointsMaterial({
+    color: '#ffffff',
+    size: 0.16,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+    map: createSnowflakeTexture(),
+  });
+  permanentGeometries.push(snowGeo);
+  permanentMaterials.push(snowMat);
+  const snow = new THREE.Points(snowGeo, snowMat);
+  snow.visible = false;
+  scene.add(snow);
+
   function clearMapGeometry(): void {
     obstacleMeshes.length = 0;
     while (mapGroup.children.length > 0) {
@@ -605,6 +688,7 @@ export function createArenaWorld(mount: HTMLElement) {
     activeMapSpec = spec;
     clearMapGeometry();
     syncLightingAndMaterialsToSpec(spec);
+    initMechanicRuntime(spec);
 
     builtMap = buildDetailedArenaMap(spec, {
       mapGroup,
@@ -620,12 +704,226 @@ export function createArenaWorld(mount: HTMLElement) {
       facadeTex,
       coverLib,
       floorLib,
+      christmas: christmasEnabled,
     });
 
     return spec;
   }
 
   loadMap('sector07');
+
+  // =========================================================================
+  // Per-Map Distinct Mechanic Runtime (hazards, buffs, environmental effects)
+  // =========================================================================
+  type MechanicRuntime = {
+    mechanic: MapMechanic;
+    zones: readonly MechanicZone[];
+    clock: number;
+    // power_core
+    charge: number;
+    dischargeActive: boolean;
+    dischargeTimer: number;
+    // bell_blessing
+    bellTimer: number;
+    bellRinging: boolean;
+    bellHold: number;
+    // snow_blizzard
+    blizzardTimer: number;
+    blizzardActive: boolean;
+    presentTimer: number;
+    presentSpawnRequested: boolean;
+    // recon_glow
+    reconTimer: number;
+    reconActive: boolean;
+  };
+
+  let mechanicRuntime: MechanicRuntime = {
+    mechanic: 'power_core',
+    zones: [],
+    clock: 0,
+    charge: 0,
+    dischargeActive: false,
+    dischargeTimer: 0,
+    bellTimer: 0,
+    bellRinging: false,
+    bellHold: 0,
+    blizzardTimer: 0,
+    blizzardActive: false,
+    presentTimer: 0,
+    presentSpawnRequested: false,
+    reconTimer: 0,
+    reconActive: false,
+  };
+
+  function initMechanicRuntime(spec: ArenaMapSpec): void {
+    mechanicRuntime = {
+      mechanic: spec.mechanic,
+      zones: spec.mechanicZones,
+      clock: 0,
+      charge: 0,
+      dischargeActive: false,
+      dischargeTimer: 0,
+      bellTimer: 6,
+      bellRinging: false,
+      bellHold: 0,
+      blizzardTimer: 8,
+      blizzardActive: false,
+      presentTimer: 10,
+      presentSpawnRequested: false,
+      reconTimer: 5,
+      reconActive: false,
+    };
+  }
+  initMechanicRuntime(activeMapSpec);
+
+  function updateMechanic(dt: number): void {
+    const r = mechanicRuntime;
+    r.clock += dt;
+
+    if (r.mechanic === 'power_core') {
+      if (!r.dischargeActive) {
+        r.charge = Math.min(1, r.charge + dt / 7.5);
+        if (r.charge >= 1) {
+          r.dischargeActive = true;
+          r.dischargeTimer = 4.5;
+        }
+      } else {
+        r.dischargeTimer -= dt;
+        if (r.dischargeTimer <= 0) {
+          r.dischargeActive = false;
+          r.charge = 0;
+        }
+      }
+    } else if (r.mechanic === 'bell_blessing') {
+      r.bellTimer -= dt;
+      if (r.bellTimer <= 0 && !r.bellRinging) {
+        r.bellRinging = true;
+        r.bellHold = 0;
+        r.bellTimer = 12;
+      }
+      if (r.bellRinging) {
+        r.bellHold += dt;
+        if (r.bellHold > 2.5) {
+          r.bellRinging = false;
+        }
+      }
+    } else if (r.mechanic === 'snow_blizzard') {
+      r.blizzardTimer -= dt;
+      if (r.blizzardTimer <= 0) {
+        r.blizzardActive = !r.blizzardActive;
+        r.blizzardTimer = r.blizzardActive ? 7 : 9;
+      }
+      r.presentTimer -= dt;
+      if (r.presentTimer <= 0) {
+        r.presentSpawnRequested = true;
+        r.presentTimer = 16;
+      }
+    } else if (r.mechanic === 'recon_glow') {
+      r.reconTimer -= dt;
+      if (r.reconTimer <= 0) {
+        r.reconActive = !r.reconActive;
+        r.reconTimer = r.reconActive ? 5 : 7;
+      }
+    }
+  }
+
+  function playerInZone(px: number, pz: number, zone: MechanicZone): boolean {
+    const dx = px - zone.x;
+    const dz = pz - zone.z;
+    return dx * dx + dz * dz <= zone.r * zone.r;
+  }
+
+  function getMechanicState(px: number, pz: number): MechanicState {
+    const r = mechanicRuntime;
+    const activeZones: ActiveMechanicZone[] = [];
+    let gravityMult = 1;
+    let slowFactor = 1;
+    let hazardDamagePerSec = 0;
+    let playerBuff: MechanicPlayerBuff | null = null;
+    let overdrive = false;
+    let sanctuary = false;
+    let botEngageMult = 1;
+    let reconHighlight = false;
+    let buffChargeProgress = 0;
+
+    if (r.mechanic === 'low_gravity') gravityMult = 0.42;
+
+    // Environmental visibility / engagement modifiers
+    if (r.mechanic === 'neon_fog') {
+      botEngageMult = 0.55;
+      slowFactor *= 1;
+    }
+    if (r.mechanic === 'sandstorm') {
+      botEngageMult *= 0.7;
+      slowFactor *= 0.82;
+    }
+    if (r.mechanic === 'snow_blizzard' && r.blizzardActive) {
+      botEngageMult *= 0.6;
+      slowFactor *= 0.78;
+      hazardDamagePerSec = 0; // blizzard is a visibility/slow effect, not damage
+    }
+
+    for (const zone of r.zones) {
+      if (!playerInZone(px, pz, zone)) continue;
+      activeZones.push({ x: zone.x, z: zone.z, r: zone.r, kind: zone.kind });
+      if (zone.kind === 'hazard') {
+        if (r.mechanic === 'lava_eruption' && !r.dischargeActive) {
+          // Lava only erupts during the discharge window
+          hazardDamagePerSec = 14;
+        } else if (r.mechanic === 'lava_moat') {
+          hazardDamagePerSec = 10;
+        }
+      } else if (zone.kind === 'slow') {
+        slowFactor *= 0.55;
+      } else if (zone.kind === 'overdrive') {
+        overdrive = true;
+      } else if (zone.kind === 'buff') {
+        if (r.mechanic === 'power_core' && r.dischargeActive) {
+          playerBuff = { damageMult: 1.4, fireRateMult: 1.3, duration: r.dischargeTimer };
+        }
+      } else if (zone.kind === 'sanctuary') {
+        sanctuary = r.bellRinging;
+        if (r.bellRinging) {
+          playerBuff = { damageMult: 1.15, fireRateMult: 1.05, duration: 2.5 };
+        }
+      }
+    }
+
+    if (r.mechanic === 'power_core') buffChargeProgress = r.charge;
+    if (r.mechanic === 'recon_glow') reconHighlight = r.reconActive;
+
+    // Overdrive gives a strong speed boost; stack with slow separately.
+    if (overdrive) slowFactor = Math.max(slowFactor, 1.0) * 0.45;
+
+    return {
+      mechanic: r.mechanic,
+      zones: activeZones,
+      gravityMult,
+      slowFactor,
+      hazardDamagePerSec,
+      playerBuff,
+      overdrive,
+      sanctuary,
+      botEngageMult,
+      reconHighlight,
+      buffChargeProgress,
+      bellRinging: r.bellRinging,
+      blizzardActive: r.blizzardActive,
+    };
+  }
+
+  function consumePresentSpawn(): boolean {
+    const req = mechanicRuntime.presentSpawnRequested;
+    mechanicRuntime.presentSpawnRequested = false;
+    return req;
+  }
+
+  function setChristmasEvent(enabled: boolean): void {
+    christmasEnabled = enabled;
+    snow.visible = enabled;
+    // Rebuild the current map so seasonal decor appears/disappears immediately.
+    loadMap(activeMapSpec.id);
+  }
 
   // =========================================================================
   // First-Person Tactical Cybernetic Gauntlets + 7 Sculpted 3D Weapons
@@ -1024,6 +1322,7 @@ export function createArenaWorld(mount: HTMLElement) {
     crimson_vampire: [],
     royal_aurum: [],
     arctic_phantom: [],
+    noel_santa: [],
   };
   for (const side of [-1, 1]) {
     // 1. Cyber Emerald: Swept Valkyrie Comms Antennas + Aero Jetpack Winglets
@@ -1068,6 +1367,15 @@ export function createArenaWorld(mount: HTMLElement) {
   skinOrnaments.royal_aurum.push(aurumHalo);
   const arcticCrest = permBox(0.04, 0.14, 0.36, gloveGlow, 0, 0.41, 0.02, avatarHead);
   skinOrnaments.arctic_phantom.push(arcticCrest);
+
+  // 5. Noel Santa: Red Santa Hat + White Beard + Gold Bell
+  const santaHat = permCyl(0.0, 0.2, 0.26, 10, gloveGlow, 0, 0.44, -0.02, avatarHead);
+  santaHat.rotation.x = -0.32;
+  const santaHatTip = permBox(0.04, 0.1, 0.12, gloveGlow, 0, 0.5, 0.06, avatarHead);
+  santaHatTip.rotation.set(-0.32, 0, 0);
+  const santaBell = permCyl(0.03, 0.03, 0.05, 10, gloveTrim, 0, 0.4, 0.0, avatarHead);
+  const santaBeard = permRBox(0.2, 0.16, 0.14, 0.04, gloveSuit, 0, 0.12, -0.1, avatarHead);
+  skinOrnaments.noel_santa.push(santaHat, santaHatTip, santaBell, santaBeard);
 
   // Articulated Arms & 3rd-Person 7-Weapon Mount
   for (const side of [-1, 1]) {
@@ -2458,6 +2766,24 @@ export function createArenaWorld(mount: HTMLElement) {
   function updateEffects(dt: number, elapsedSec: number): void {
     skyMat.uniforms.uTime.value = elapsedSec;
 
+    updateMechanic(dt);
+
+    // Animate falling snow (Christmas event)
+    if (snow.visible) {
+      for (let i = 0; i < snowCount; i++) {
+        let py = snowPositions[i * 3 + 1] - dt * 1.8;
+        let px = snowPositions[i * 3] + Math.sin(elapsedSec * 0.8 + i) * dt * 0.4;
+        if (py < 0) {
+          py = 16;
+          px = (Math.random() - 0.5) * 70;
+          snowPositions[i * 3 + 2] = (Math.random() - 0.5) * 70;
+        }
+        snowPositions[i * 3] = px;
+        snowPositions[i * 3 + 1] = py;
+      }
+      snowAttr.needsUpdate = true;
+    }
+
     if (flashTimer > 0) {
       flashTimer -= dt;
       if (flashTimer <= 0) {
@@ -2673,12 +2999,20 @@ export function createArenaWorld(mount: HTMLElement) {
       let vis = pickupVisuals.get(item.id);
       if (!vis) {
         const group = new THREE.Group();
-        const glowM = item.kind === 'medkit' ? medkitGlow : ammoGlow;
+        const isMedkit = item.kind === 'medkit';
+        const isPresent = item.kind === 'present';
+        const glowM = isMedkit ? medkitGlow : isPresent ? accentGlow : ammoGlow;
         permCyl(0.42, 0.46, 0.04, 16, glowM, 0, 0.03, 0, group);
-        if (item.kind === 'medkit') {
+        if (isMedkit) {
           permRBox(0.46, 0.28, 0.46, 0.05, darkMetal, 0, 0.38, 0, group);
           permBox(0.32, 0.09, 0.1, medkitGlow, 0, 0.54, 0, group);
           permBox(0.1, 0.09, 0.32, medkitGlow, 0, 0.54, 0, group);
+        } else if (isPresent) {
+          // Christmas gift box
+          permRBox(0.4, 0.34, 0.4, 0.05, darkMetal, 0, 0.4, 0, group);
+          permBox(0.42, 0.08, 0.42, accentGlow, 0, 0.5, 0, group);
+          permBox(0.08, 0.34, 0.42, secondaryGlow, 0, 0.4, 0, group);
+          permBox(0.42, 0.34, 0.08, secondaryGlow, 0, 0.4, 0, group);
         } else {
           permRBox(0.44, 0.32, 0.34, 0.05, darkMetal, 0, 0.4, 0, group);
           permBox(0.34, 0.1, 0.24, ammoGlow, 0, 0.56, 0, group);
@@ -2801,6 +3135,9 @@ export function createArenaWorld(mount: HTMLElement) {
     syncPickups,
     applyTheme,
     applyQuality,
+    setChristmasEvent,
+    getMechanicState,
+    consumePresentSpawn,
     renderFrame,
     resize,
     dispose,
