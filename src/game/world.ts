@@ -256,13 +256,49 @@ export type MechanicState = {
   blizzardActive: boolean;
 };
 
+/** Detects whether the browser exposes a usable WebGL context. */
+function webglSupported(): boolean {
+  try {
+    const c = document.createElement('canvas');
+    return Boolean(
+      window.WebGLRenderingContext &&
+        (c.getContext('webgl2') || c.getContext('webgl') || c.getContext('experimental-webgl')),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Creates a WebGLRenderer, retrying with increasingly permissive configs. */
+function createWebGLRenderer(): THREE.WebGLRenderer {
+  const rendererConfigs: THREE.WebGLRendererParameters[] = [
+    { antialias: true, powerPreference: 'high-performance' },
+    { antialias: true, powerPreference: 'default' },
+    { antialias: false, powerPreference: 'default' },
+  ];
+  let lastErr: unknown = null;
+  for (const cfg of rendererConfigs) {
+    try {
+      return new THREE.WebGLRenderer(cfg);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error('Không thể tạo context WebGL trên trình duyệt này.');
+}
+
 export function createArenaWorld(mount: HTMLElement) {
-  const renderer = new THREE.WebGLRenderer({
-    antialias: true,
-    powerPreference: 'high-performance',
-  });
+  if (!webglSupported()) {
+    throw new Error('Trình duyệt không hỗ trợ WebGL (không tìm thấy context WebGL).');
+  }
+
+  const renderer = createWebGLRenderer();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-  renderer.setSize(mount.clientWidth, mount.clientHeight);
+  const initW = mount.clientWidth > 0 ? mount.clientWidth : 1;
+  const initH = mount.clientHeight > 0 ? mount.clientHeight : 1;
+  renderer.setSize(initW, initH);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -289,7 +325,7 @@ export function createArenaWorld(mount: HTMLElement) {
 
   const camera = new THREE.PerspectiveCamera(
     76,
-    mount.clientWidth / mount.clientHeight,
+    initW / initH,
     0.06,
     220,
   );
@@ -311,7 +347,7 @@ export function createArenaWorld(mount: HTMLElement) {
   composer.addPass(bloomPass);
   composer.addPass(outputPass);
   composer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-  composer.setSize(mount.clientWidth, mount.clientHeight);
+  composer.setSize(initW, initH);
 
   let currentQuality: GraphicsQuality = 'ultra';
 

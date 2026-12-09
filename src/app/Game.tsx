@@ -210,6 +210,7 @@ export default function Game() {
   const [hurt, setHurt] = useState(false);
   const [hurtAngleDeg, setHurtAngleDeg] = useState<number | null>(null);
   const [webglError, setWebglError] = useState(false);
+  const [initError, setInitError] = useState<string | null>(null);
 
   const hitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lifestealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -375,8 +376,15 @@ export default function Game() {
     let world: ReturnType<typeof createArenaWorld>;
     try {
       world = createArenaWorld(mount);
-    } catch {
-      queueMicrotask(() => setWebglError(true));
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : String(err ?? 'unknown error');
+      // Surface the real failure instead of mislabeling every init error as "WebGL".
+      console.error('[AimForge] createArenaWorld failed:', err);
+      queueMicrotask(() => {
+        setWebglError(true);
+        setInitError(msg);
+      });
       return;
     }
 
@@ -1426,6 +1434,10 @@ export default function Game() {
     window.addEventListener('blur', onBlur);
     window.addEventListener('resize', onResize);
     document.addEventListener('fullscreenchange', onFullscreen);
+
+    // Ensure the canvas matches the mount once layout has settled (guards the
+    // initial 0/1-size fallback used during WebGL context creation).
+    requestAnimationFrame(() => world.resize());
 
     gameRef.current = {
       start,
@@ -2654,6 +2666,12 @@ export default function Game() {
               {webglError && (
                 <div className="notice">
                   Không thể khởi tạo WebGL. Hãy bật tăng tốc phần cứng trên trình duyệt của bạn.
+                  {initError && (
+                    <>
+                      <br />
+                      <span style={{ opacity: 0.8 }}>Lỗi chi tiết: {initError}</span>
+                    </>
+                  )}
                 </div>
               )}
             </div>
