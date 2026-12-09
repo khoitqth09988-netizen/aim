@@ -442,7 +442,12 @@ export class SoundEngine {
     }
 
     try {
-      this.built = true;
+      // NOTE: this.built is intentionally NOT set here. It is only committed to
+      // true AFTER every pool and BGM element is registered successfully. If we
+      // set it up front and any synthesis throws, the engine would be stuck with
+      // built=true but empty pools — every later ensureBuilt() would short-circuit
+      // to true without rebuilding, and triggerClip() would silently find no pool
+      // and never play audio (a silent, permanent "audio lost" failure).
 
       const registerMono = (
         key: SfxKey,
@@ -679,8 +684,12 @@ export class SoundEngine {
       this.bgmCombatEl.loop = true;
       this.bgmCombatEl.preload = 'auto';
 
+      // Only now — after every SFX pool and both BGM loops are registered —
+      // commit the engine as "built". See the note at the top of this try block.
+      this.built = true;
       return true;
     } catch {
+      this.built = false;
       return false;
     }
   }
@@ -704,8 +713,16 @@ export class SoundEngine {
   private triggerClip(key: SfxKey, gainScale = 1.0, rateJitter = 0): void {
     if (this.muted || this.volume <= 0.005) return;
     if (!this.ensureBuilt()) return;
-    const pool = this.pools.get(key);
-    if (!pool || pool.elements.length === 0) return;
+    let pool = this.pools.get(key);
+    // Defensive self-heal: if the engine reports built but a specific pool is
+    // missing (e.g. a prior partial build left built=true with empty pools),
+    // force a rebuild so audio can never get permanently stuck silently.
+    if (!pool || pool.elements.length === 0) {
+      this.built = false;
+      if (!this.ensureBuilt()) return;
+      pool = this.pools.get(key);
+      if (!pool || pool.elements.length === 0) return;
+    }
 
     const el = pool.elements[pool.cursor];
     pool.cursor = (pool.cursor + 1) % pool.elements.length;
@@ -719,6 +736,10 @@ export class SoundEngine {
       }
       const p = el.play();
       if (p && typeof p.catch === 'function') {
+        // Rejection here is usually the browser autoplay policy (no user gesture
+        // yet). That is handled by unlockAudioFromGesture() on the next real
+        // gesture — we deliberately do NOT reset `built` here, as doing so on
+        // every rejection would force a costly full WAV re-synthesis storm.
         p.catch(() => {});
       }
     } catch {
