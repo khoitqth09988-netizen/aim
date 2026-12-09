@@ -5,9 +5,14 @@ export type GameMode = 'waves' | 'timeattack' | 'endless';
 export type BotKind = 'striker' | 'rusher' | 'ronin' | 'phantom' | 'warden' | 'heavy';
 export type BotRangedWeaponId = Exclude<WeaponId, 'minigun'>;
 export type BotLoadoutId = BotRangedWeaponId | 'katana';
-export type PickupKind = 'medkit' | 'ammo';
+export type PickupKind = 'medkit' | 'ammo' | 'present';
 export type ArenaTheme = 'cyber' | 'solar' | 'cryo';
-export type AgentSkinId = 'cyber_emerald' | 'crimson_vampire' | 'royal_aurum' | 'arctic_phantom';
+export type AgentSkinId =
+  | 'cyber_emerald'
+  | 'crimson_vampire'
+  | 'royal_aurum'
+  | 'arctic_phantom'
+  | 'noel_santa';
 
 /**
  * Bots can wield every gun in the arsenal EXCEPT the secret 6-barrel minigun ('minigun').
@@ -169,6 +174,15 @@ export const AGENT_SKINS: Record<AgentSkinId, AgentSkinSpec> = {
     trimColor: '#d4ecff',
     glowColor: '#56dcff',
   },
+  noel_santa: {
+    id: 'noel_santa',
+    label: 'GIÁNG SINH PHỤC THẦN SÚNG',
+    role: 'ĐẶC VỤ GIÁNG SINH USE SÚNG',
+    suitColor: '#3a0d12',
+    armorColor: '#d62828',
+    trimColor: '#f5d76e',
+    glowColor: '#ff6b6b',
+  },
 };
 
 export const AGENT_SKIN_ORDER: readonly AgentSkinId[] = [
@@ -176,6 +190,7 @@ export const AGENT_SKIN_ORDER: readonly AgentSkinId[] = [
   'crimson_vampire',
   'royal_aurum',
   'arctic_phantom',
+  'noel_santa',
 ];
 
 export function isAgentSkinId(value: unknown): value is AgentSkinId {
@@ -183,7 +198,8 @@ export function isAgentSkinId(value: unknown): value is AgentSkinId {
     value === 'cyber_emerald' ||
     value === 'crimson_vampire' ||
     value === 'royal_aurum' ||
-    value === 'arctic_phantom'
+    value === 'arctic_phantom' ||
+    value === 'noel_santa'
   );
 }
 

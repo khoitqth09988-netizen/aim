@@ -36,7 +36,10 @@ type SfxKey =
   | 'jump'
   | 'heal'
   | 'pickup_ammo'
-  | 'wave_clear';
+  | 'wave_clear'
+  | 'bell'
+  | 'present'
+  | 'blizzard';
 
 type AudioPool = {
   url: string;
@@ -670,6 +673,35 @@ export class SoundEngine {
         );
       });
 
+      // 6. Christmas Event SFX — Temple Bell, Gift Powerup, Blizzard Wind
+      registerMono('bell', 2, 0.85, 0.9, 0, t => {
+        const strike = t < 0.04 ? fastRand() * 0.5 : 0;
+        const base = 659.25;
+        const over = 987.77;
+        const lt = t < 0.04 ? t : t - 0.04;
+        const decay = Math.exp(-lt * 4.5);
+        return (
+          (Math.sin(2 * Math.PI * base * t) * 0.7 +
+            Math.sin(2 * Math.PI * over * t) * 0.35 +
+            strike) *
+          decay
+        );
+      });
+      registerMono('present', 2, 0.78, 0.34, 0, t => {
+        const f = t < 0.1 ? 523.25 : t < 0.2 ? 783.99 : 1046.5;
+        const lt = t < 0.1 ? t : t < 0.2 ? t - 0.1 : t - 0.2;
+        return (
+          (Math.sin(2 * Math.PI * f * t) * 0.7 + fastRand() * 0.25) * Math.exp(-lt * 13)
+        );
+      });
+      registerMono('blizzard', 1, 0.32, 1.2, 0, t => {
+        // Low wind howl with swirling noise bursts
+        const wind =
+          (Math.sin(2 * Math.PI * (70 + 28 * Math.sin(t * 1.4)) * t) * 0.5 + fastRand() * 0.55) *
+          0.6;
+        return wind * (0.6 + 0.4 * Math.sin(t * 3.2));
+      });
+
       // 5. Build Dual Seamless Looping Cyber-Synth Background Music Tracks (Lobby & Combat)
       const lobbyWav = synthesizeBgmLoopWav(false, BGM_SAMPLE_RATE);
       const combatWav = synthesizeBgmLoopWav(true, BGM_SAMPLE_RATE);
@@ -912,6 +944,8 @@ export class SoundEngine {
   playPickup(kind: PickupKind): void {
     if (kind === 'medkit') {
       this.triggerClip('heal');
+    } else if (kind === 'present') {
+      this.triggerClip('present');
     } else {
       this.triggerClip('pickup_ammo');
     }
@@ -923,6 +957,18 @@ export class SoundEngine {
 
   playWaveClear(): void {
     this.triggerClip('wave_clear');
+  }
+
+  playBell(): void {
+    this.triggerClip('bell');
+  }
+
+  playPresent(): void {
+    this.triggerClip('present');
+  }
+
+  playBlizzard(): void {
+    this.triggerClip('blizzard', 0.8, 0.0);
   }
 
   dispose(): void {

@@ -17,7 +17,8 @@ export type MapId =
   | 'emerald_jungle'
   | 'cargo_dock'
   | 'zenith_temple'
-  | 'quantum_grid';
+  | 'quantum_grid'
+  | 'noel_village';
 
 export type FloorPattern =
   | 'industrial_steel'
@@ -28,7 +29,8 @@ export type FloorPattern =
   | 'volcanic_obsidian'
   | 'mossy_stone'
   | 'royal_marble'
-  | 'quantum_carbon';
+  | 'quantum_carbon'
+  | 'snow_village';
 
 export type CoverStyle = 'bunker' | 'crate' | 'crystal' | 'marble' | 'holo';
 export type LiquidKind = 'none' | 'lava' | 'water' | 'puddle';
@@ -44,7 +46,136 @@ export type LandmarkKind =
   | 'bio_tree'
   | 'crane_rig'
   | 'zen_pagoda'
-  | 'quantum_cube';
+  | 'quantum_cube'
+  | 'noel_tree';
+
+/**
+ * Distinct per-map gameplay mechanic. Every map owns a unique mechanic so each
+ * battlefield plays with its own rules — hazards, buffs, environmental effects
+ * and tactical gimmicks. See MECHANIC_META for human-readable labels.
+ */
+export type MapMechanic =
+  | 'power_core' // sector07 — central reactor charges & discharges a damage/fire-rate buff
+  | 'neon_fog' // neon_shibuya — periodic neon fog that blinds long-range vision
+  | 'lava_eruption' // solar_foundry — molten channels periodically erupt into hazard zones
+  | 'frostbite' // cryo_glacier — slippery ice + frostbite slow zones
+  | 'sandstorm' // desert_outpost — periodic sandstorm blinds & slows
+  | 'low_gravity' // orbital_station — reduced gravity, floaty arcs
+  | 'lava_moat' // crimson_citadel — magma moat hazard + brazier explosives
+  | 'recon_glow' // emerald_jungle — bio-crystals periodically reveal nearby enemies
+  | 'crane_lift' // cargo_dock — swinging crane gantry + elevated vantage
+  | 'bell_blessing' // zenith_temple — ringing bells grant heal/score in sanctuary zone
+  | 'overdrive' // quantum_grid — boost pads grant speed bursts
+  | 'snow_blizzard'; // noel_village — blizzard visibility + gift powerup drops
+
+export type MechanicZoneKind =
+  | 'buff' // grants a positive effect while standing inside
+  | 'hazard' // damages the player while standing inside
+  | 'slow' // applies a movement slow while standing inside
+  | 'overdrive' // grants a speed burst while standing inside
+  | 'sanctuary'; // grants heal/score while standing inside
+
+export type MechanicZone = {
+  x: number;
+  z: number;
+  r: number;
+  kind: MechanicZoneKind;
+};
+
+export type MechanicMeta = {
+  id: MapMechanic;
+  label: string;
+  shortLabel: string;
+  description: string;
+};
+
+/** Human-readable metadata for every distinct map mechanic. */
+export const MECHANIC_META: Record<MapMechanic, MechanicMeta> = {
+  power_core: {
+    id: 'power_core',
+    label: 'LÕI NĂNG LƯỢNG HÚT HỒI',
+    shortLabel: 'POWER CORE',
+    description:
+      'Lõi phản ứng giữa sân periodically tích điện. Đứng trong vành đai khi lõi phóng điện để nhận bội tăng sát thương & tốc độ xả đạn trong vài giây.',
+  },
+  neon_fog: {
+    id: 'neon_fog',
+    label: 'SƯỜN MÙ NEON',
+    shortLabel: 'NEON FOG',
+    description:
+      'Tầng sương neon periodically dày đặc, che mờ tầm nhìn xa. Bots chỉ hoạt động hiệu quả ở cự ly gần trong làn sương.',
+  },
+  lava_eruption: {
+    id: 'lava_eruption',
+    label: 'PHUN dung nham',
+    shortLabel: 'LAVA ERUPTION',
+    description:
+      'Kênh dung nham periodically phun trào. Đứng trong vùng phun lửa chịu sát thương berterusan — hãy dùng cầu thép để di chuyển.',
+  },
+  frostbite: {
+    id: 'frostbite',
+    label: 'MUỐN BĂNG GIÁ',
+    shortLabel: 'FROSTBITE',
+    description:
+      'Sàn băng trơn trượt làm bạn khó dừng bước. Các vùng băng giá periodically tràn lên, làm chậm và hút nhiệt.',
+  },
+  sandstorm: {
+    id: 'sandstorm',
+    label: 'MUA BỘT CÁT',
+    shortLabel: 'SANDSTORM',
+    description:
+      'Bão cát periodically cuộn tới, che mờ tầm nhìn và làm chậm mọi chuyển động. Nấp sau tường HESCO để trú bão.',
+  },
+  low_gravity: {
+    id: 'low_gravity',
+    label: 'TRĂNG THÁI TRỌNG LỰC',
+    shortLabel: 'LOW G-FORCE',
+    description:
+      'Trạm vũ trụ có trọng lực thấp: nhảy cao hơn, rơi chậm hơn — tận dụng quỹ đạo đạn để chiếm lợi thế cao độ.',
+  },
+  lava_moat: {
+    id: 'lava_moat',
+    label: 'RƯỢU LỬA MOAT',
+    shortLabel: 'LAVA MOAT',
+    description:
+      'Vực magma quanh bàn thờ gây sát thương khi áp sát. Nhắm bắn các chậu lửa để gây nổ AOE làm tiêu hao địch.',
+  },
+  recon_glow: {
+    id: 'recon_glow',
+    label: 'TINH THỂ TINH TẠO',
+    shortLabel: 'RECON GLOW',
+    description:
+      'Tinh thể sinh học periodically phát quang, soi sáng toàn bộ mục tiêu địch trong phạm vi — cơ hội phục kích hoàn hảo.',
+  },
+  crane_lift: {
+    id: 'crane_lift',
+    label: 'CẨU ĐÓNG QUAY',
+    shortLabel: 'CRANE LIFT',
+    description:
+      'Cẩu container khổng lồ swing qua lại tạo lá chắn di động. Tận dụng cao độ trên cầu để áp đảo góc bắn.',
+  },
+  bell_blessing: {
+    id: 'bell_blessing',
+    label: 'CHUÔNG PHÚC LỌC',
+    shortLabel: 'BELL BLESSING',
+    description:
+      'Chuông temple periodically rung lên. Đứng trong khuôn viên khi chuông reo để hồi máu & cộng điểm thử thách.',
+  },
+  overdrive: {
+    id: 'overdrive',
+    label: 'TẤN TỐC OVERDRIVE',
+    shortLabel: 'OVERDRIVE',
+    description:
+      'Tấm boost Overdrive periodically kích hoạt. Đạp lên để nhận tốc độ di chuyển cực cao — kiểm soát sân đấu nhanh chóng.',
+  },
+  snow_blizzard: {
+    id: 'snow_blizzard',
+    label: 'BƠI TƯỞNG GIÁNG SINH',
+    shortLabel: 'SNOW BLIZZARD',
+    description:
+      'Blizzard Giáng Sinh periodically cuốn tới, che mờ tầm nhìn. Hộp quà periodically xuất hiện — mở để nhận bội tăng sát thương & hồi máu.',
+  },
+};
 
 export type ArenaMapSpec = {
   id: MapId;
@@ -59,6 +190,8 @@ export type ArenaMapSpec = {
   coverStyle: CoverStyle;
   liquidKind: LiquidKind;
   landmark: LandmarkKind;
+  mechanic: MapMechanic;
+  mechanicZones: readonly MechanicZone[];
   skyTop: string;
   skyHorizon: string;
   fogColor: string;
@@ -96,6 +229,7 @@ export const MAP_ORDER: readonly MapId[] = [
   'cargo_dock',
   'zenith_temple',
   'quantum_grid',
+  'noel_village',
 ];
 
 export function isMapId(value: unknown): value is MapId {
@@ -117,6 +251,8 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
     coverStyle: 'bunker',
     liquidKind: 'none',
     landmark: 'reactor',
+    mechanic: 'power_core',
+    mechanicZones: [{ x: 0, z: 0, r: 4.2, kind: 'buff' }],
     skyTop: '#061117',
     skyHorizon: '#1f4447',
     fogColor: '#122629',
@@ -183,6 +319,8 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
     coverStyle: 'crate',
     liquidKind: 'puddle',
     landmark: 'neon_spire',
+    mechanic: 'neon_fog',
+    mechanicZones: [],
     skyTop: '#090517',
     skyHorizon: '#3d1852',
     fogColor: '#1d0f2e',
@@ -250,6 +388,11 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
     coverStyle: 'bunker',
     liquidKind: 'lava',
     landmark: 'lava_crucible',
+    mechanic: 'lava_eruption',
+    mechanicZones: [
+      { x: -14.2, z: 0, r: 1.7, kind: 'hazard' },
+      { x: 14.2, z: 0, r: 1.7, kind: 'hazard' },
+    ],
     skyTop: '#1c0d10',
     skyHorizon: '#7d3918',
     fogColor: '#361b11',
@@ -317,6 +460,11 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
     coverStyle: 'crystal',
     liquidKind: 'none',
     landmark: 'ice_obelisk',
+    mechanic: 'frostbite',
+    mechanicZones: [
+      { x: -6.5, z: -6.5, r: 3.8, kind: 'slow' },
+      { x: 6.5, z: 6.5, r: 3.8, kind: 'slow' },
+    ],
     skyTop: '#07192e',
     skyHorizon: '#35749c',
     fogColor: '#1f4763',
@@ -383,6 +531,8 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
     coverStyle: 'bunker',
     liquidKind: 'none',
     landmark: 'radar_dish',
+    mechanic: 'sandstorm',
+    mechanicZones: [],
     skyTop: '#1c588c',
     skyHorizon: '#ebb27c',
     fogColor: '#9e7a58',
@@ -450,6 +600,8 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
     coverStyle: 'holo',
     liquidKind: 'none',
     landmark: 'warp_core',
+    mechanic: 'low_gravity',
+    mechanicZones: [],
     skyTop: '#02050f',
     skyHorizon: '#10244a',
     fogColor: '#0b162b',
@@ -516,6 +668,8 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
     coverStyle: 'marble',
     liquidKind: 'lava',
     landmark: 'obsidian_altar',
+    mechanic: 'lava_moat',
+    mechanicZones: [{ x: 0, z: 0, r: 4.1, kind: 'hazard' }],
     skyTop: '#120407',
     skyHorizon: '#5c1420',
     fogColor: '#290a10',
@@ -582,6 +736,8 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
     coverStyle: 'crystal',
     liquidKind: 'water',
     landmark: 'bio_tree',
+    mechanic: 'recon_glow',
+    mechanicZones: [],
     skyTop: '#12382f',
     skyHorizon: '#4e9170',
     fogColor: '#224737',
@@ -649,6 +805,11 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
     coverStyle: 'crate',
     liquidKind: 'water',
     landmark: 'crane_rig',
+    mechanic: 'crane_lift',
+    mechanicZones: [
+      { x: 0, z: -11, r: 2.6, kind: 'overdrive' },
+      { x: 0, z: 11, r: 2.6, kind: 'overdrive' },
+    ],
     skyTop: '#12223b',
     skyHorizon: '#567396',
     fogColor: '#26384d',
@@ -716,6 +877,8 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
     coverStyle: 'marble',
     liquidKind: 'water',
     landmark: 'zen_pagoda',
+    mechanic: 'bell_blessing',
+    mechanicZones: [{ x: 0, z: 0, r: 4.6, kind: 'sanctuary' }],
     skyTop: '#234575',
     skyHorizon: '#f7c188',
     fogColor: '#8c7b75',
@@ -782,6 +945,13 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
     coverStyle: 'holo',
     liquidKind: 'none',
     landmark: 'quantum_cube',
+    mechanic: 'overdrive',
+    mechanicZones: [
+      { x: -9, z: -9, r: 2.6, kind: 'overdrive' },
+      { x: 9, z: 9, r: 2.6, kind: 'overdrive' },
+      { x: -9, z: 9, r: 2.6, kind: 'overdrive' },
+      { x: 9, z: -9, r: 2.6, kind: 'overdrive' },
+    ],
     skyTop: '#06081a',
     skyHorizon: '#1d2761',
     fogColor: '#101638',
@@ -831,6 +1001,74 @@ export const ARENA_MAPS: Record<MapId, ArenaMapSpec> = {
       [-24, 11],
       [24, 11],
       [0, -11],
+    ],
+  },
+
+  noel_village: {
+    id: 'noel_village',
+    index: 12,
+    isNew: true,
+    code: 'NOEL-VILLAGE',
+    name: 'LÀNG GIÁNG SINH NOEL',
+    combatTag: 'LÀNG MỜ BAO GIÁNG SINH · SUY TƯỞNG',
+    description:
+      'Làng Noel dưới tuyết rơi và blizzard periodically cuộn tới, cây thông khổng lồ trang trí đèn sao, xưởng quà, chuồng ngựa bay và hộp quà periodically xuất hiện — mở để nhận bội tăng sát thương & hồi máu.',
+    halfSize: 27,
+    floorPattern: 'snow_village',
+    coverStyle: 'crate',
+    liquidKind: 'none',
+    landmark: 'noel_tree',
+    mechanic: 'snow_blizzard',
+    mechanicZones: [],
+    skyTop: '#0a1626',
+    skyHorizon: '#2c4a6b',
+    fogColor: '#1a2c40',
+    fogDensity: 0.0062,
+    hemiSky: '#e8f3ff',
+    hemiGround: '#2a3a4d',
+    sunColor: '#dfeaff',
+    sunIntensity: 2.9,
+    sunPos: [18, 38, 14],
+    starIntensity: 0.9,
+    auroraIntensity: 0.4,
+    cloudIntensity: 0.4,
+    cloudColor: '#5a7898',
+    floorBase: '#e2ecf6',
+    wallBase: '#3a2a2a',
+    coverBase: '#5a3a3a',
+    accentColor: '#ff5a5a',
+    secondaryAccent: '#5cf0a0',
+    particleColor: '#ffffff',
+    coverBlocks: [
+      { x: -9, z: -8, w: 4.0, d: 3.0, h: 2.6 },
+      { x: 9, z: -9, w: 4.0, d: 3.0, h: 2.6 },
+      { x: -15, z: 1, w: 3.0, d: 5.0, h: 2.8 },
+      { x: 15, z: 1, w: 3.0, d: 5.0, h: 2.8 },
+      { x: -6, z: 8, w: 4.4, d: 2.6, h: 1.45 },
+      { x: 6, z: 8, w: 4.4, d: 2.6, h: 1.45 },
+      { x: 0, z: -15, w: 5.4, d: 2.6, h: 2.0 },
+      { x: 0, z: 17, w: 4.8, d: 2.4, h: 1.4 },
+    ],
+    playerSpawn: [0, 22.5],
+    botSpawns: [
+      [-11, -18],
+      [0, -21],
+      [11, -18],
+      [-19, -10],
+      [19, -10],
+      [-19, 9],
+      [19, 9],
+      [0, -10],
+    ],
+    respawnSpots: [
+      [-20, -20],
+      [20, -19],
+      [-20, 10],
+      [20, 10],
+      [0, -22],
+      [-12, -20],
+      [12, -20],
+      [0, -10],
     ],
   },
 };

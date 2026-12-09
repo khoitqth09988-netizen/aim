@@ -581,6 +581,63 @@ export function createFloorLibrary(maxAnisotropy = 4): LazyFloorLibrary {
     return finalizePbrSet(col, hgt, rgh, 1.9, 15, 15, maxAnisotropy);
   };
 
+  // 10. Snow-Covered Village Cobblestone (Christmas event)
+  const snow = () => {
+    const { col, hgt, rgh, c, h, r, s } = makeTriplet(256);
+    const grad = c.createLinearGradient(0, 0, s, s);
+    grad.addColorStop(0, '#eef4fb');
+    grad.addColorStop(0.5, '#dfe9f3');
+    grad.addColorStop(1, '#e8f1f8');
+    c.fillStyle = grad;
+    c.fillRect(0, 0, s, s);
+
+    h.fillStyle = '#9a9a9a';
+    h.fillRect(0, 0, s, s);
+    r.fillStyle = '#3a3a3a';
+    r.fillRect(0, 0, s, s);
+
+    // Cobblestone village block pattern under the snow
+    const half = s / 4;
+    for (let gx = 0; gx < 4; gx++) {
+      for (let gy = 0; gy < 4; gy++) {
+        const ox = gx * half;
+        const oy = gy * half;
+        c.strokeStyle = 'rgba(120, 132, 150, 0.5)';
+        c.lineWidth = 2.4;
+        c.strokeRect(ox + 3, oy + 3, half - 6, half - 6);
+        h.strokeStyle = 'rgba(70, 76, 86, 0.7)';
+        h.lineWidth = 2.4;
+        h.strokeRect(ox + 3, oy + 3, half - 6, half - 6);
+      }
+    }
+
+    // Flurry of powdery snow drifts layered on top
+    for (let i = 0; i < 30; i++) {
+      const sx = (i * 71) % s;
+      const sy = (i * 113) % s;
+      const rad = 14 + (i % 30);
+      const cg = c.createRadialGradient(sx, sy, 2, sx, sy, rad);
+      cg.addColorStop(0, 'rgba(255,255,255,0.8)');
+      cg.addColorStop(1, 'rgba(255,255,255,0)');
+      c.fillStyle = cg;
+      c.beginPath();
+      c.arc(sx, sy, rad, 0, Math.PI * 2);
+      c.fill();
+
+      r.fillStyle = 'rgba(240,245,250,0.7)';
+      r.beginPath();
+      r.arc(sx, sy, rad * 0.8, 0, Math.PI * 2);
+      r.fill();
+
+      h.fillStyle = 'rgba(220,228,236,0.4)';
+      h.beginPath();
+      h.arc(sx, sy, rad * 0.7, 0, Math.PI * 2);
+      h.fill();
+    }
+
+    return finalizePbrSet(col, hgt, rgh, 2.4, 10, 10, maxAnisotropy);
+  };
+
   const factories: Record<FloorPattern, () => PbrSurfaceSet> = {
     industrial_steel: steel,
     wet_asphalt: asphalt,
@@ -591,6 +648,7 @@ export function createFloorLibrary(maxAnisotropy = 4): LazyFloorLibrary {
     mossy_stone: mossy,
     royal_marble: marble,
     quantum_carbon: quantum,
+    snow_village: snow,
   };
 
   return {

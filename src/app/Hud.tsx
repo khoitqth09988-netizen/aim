@@ -4,6 +4,7 @@ import { memo } from 'react';
 import { Camera, Flame, Gauge, HeartPulse, Lock, Shield, Target } from 'lucide-react';
 import { WEAPONS, WEAPON_ORDER, type WeaponId } from '@/shared/weapons';
 import type { GameMode } from '@/shared/bots';
+import { ARENA_MAPS, MECHANIC_META } from '@/shared/maps';
 import { CAMERA_PERSPECTIVES, type GameSettings } from '@/lib/settings';
 
 export type KillFeedEntry = {
@@ -151,6 +152,10 @@ function Hud({
           <canvas ref={radarCanvasRef} width={144} height={144} className="radar-canvas" />
           <div className="radar-meta">
             <span>{mapCode}</span>
+            {(() => {
+              const mec = MECHANIC_META[ARENA_MAPS[settings.mapId].mechanic];
+              return <em className="mechanic-tag">⚙ {mec.shortLabel}</em>;
+            })()}
             {settings.showFps && <b>{stats.fps} FPS</b>}
           </div>
         </div>
