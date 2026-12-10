@@ -256,20 +256,44 @@ export type MechanicState = {
   blizzardActive: boolean;
 };
 
-/** Detects whether the browser exposes a usable WebGL context. */
-function webglSupported(): boolean {
+/**
+ * Classifies the WebGL capability of the current browser.
+ *
+ * three.js r150+ (this project pins 0.187) requires a **WebGL2** context —
+ * WebGL1 support was removed. The WebGLRenderer constructor only ever tries
+ * `getContext('webgl2')` and throws "Error creating WebGL context." when it
+ * returns null. The previous pre-check incorrectly accepted a WebGL1-only
+ * browser (it probed `webgl` too), so it passed the gate, then the renderer
+ * constructor threw — surfacing a misleading "không thể chạy webgl". We now
+ * detect the real capability so the failure is caught early with an accurate,
+ * actionable message instead of a generic WebGL error.
+ */
+type WebGLCapability = 'webgl2' | 'webgl1' | 'none';
+
+export function detectWebGL(): WebGLCapability {
   try {
     const c = document.createElement('canvas');
-    return Boolean(
-      window.WebGLRenderingContext &&
-        (c.getContext('webgl2') || c.getContext('webgl') || c.getContext('experimental-webgl')),
-    );
+    if (c.getContext('webgl2')) return 'webgl2';
+    if (c.getContext('webgl') || c.getContext('experimental-webgl')) return 'webgl1';
+    return 'none';
   } catch {
-    return false;
+    return 'none';
   }
 }
 
-/** Creates a WebGLRenderer, retrying with increasingly permissive configs. */
+/** True only when the browser can actually drive this three.js version (WebGL2). */
+export function webglSupported(): boolean {
+  return detectWebGL() === 'webgl2';
+}
+
+/**
+ * Creates a WebGLRenderer, retrying with increasingly permissive configs.
+ *
+ * Besides the constructor throwing on context failure, three.js can in rare
+ * cases finish construction with a null/lost context — so we verify
+ * `renderer.getContext()` is non-null and dispose the broken renderer before
+ * retrying. This ensures we only ever return a renderer with a live context.
+ */
 function createWebGLRenderer(): THREE.WebGLRenderer {
   const rendererConfigs: THREE.WebGLRendererParameters[] = [
     { antialias: true, powerPreference: 'high-performance' },
@@ -279,7 +303,10 @@ function createWebGLRenderer(): THREE.WebGLRenderer {
   let lastErr: unknown = null;
   for (const cfg of rendererConfigs) {
     try {
-      return new THREE.WebGLRenderer(cfg);
+      const renderer = new THREE.WebGLRenderer(cfg);
+      if (renderer.getContext() != null) return renderer;
+      renderer.dispose();
+      lastErr = new Error('WebGL context bị null sau khi tạo renderer.');
     } catch (err) {
       lastErr = err;
     }
@@ -290,11 +317,31 @@ function createWebGLRenderer(): THREE.WebGLRenderer {
 }
 
 export function createArenaWorld(mount: HTMLElement) {
-  if (!webglSupported()) {
-    throw new Error('Trình duyệt không hỗ trợ WebGL (không tìm thấy context WebGL).');
+  const capability = detectWebGL();
+  if (capability === 'none') {
+    throw new Error(
+      'Trình duyệt không hỗ trợ WebGL (không tìm thấy context WebGL nào).',
+    );
+  }
+  if (capability === 'webgl1') {
+    throw new Error(
+      'Trình duyệt chỉ hỗ trợ WebGL1, nhưng trò chơi yêu cầu WebGL2. ' +
+        'Hãy cập nhật trình duyệt hoặc bật tăng tốc phần cứng để hỗ trợ WebGL2.',
+    );
   }
 
   const renderer = createWebGLRenderer();
+  // Recover gracefully from a transient context loss (e.g. GPU reset) instead
+  // of leaving a black screen forever. Preventing default lets the browser
+  // restore the context; on restore three.js re-uploads GL resources on the
+  // next render, so the rAF loop picks it back up.
+  renderer.domElement.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+  });
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    // Force re-upload of cached GL state/materials after a restore.
+    renderer.shadowMap.needsUpdate = true;
+  });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
   const initW = mount.clientWidth > 0 ? mount.clientWidth : 1;
   const initH = mount.clientHeight > 0 ? mount.clientHeight : 1;
