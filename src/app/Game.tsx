@@ -211,6 +211,7 @@ export default function Game() {
   const [hurtAngleDeg, setHurtAngleDeg] = useState<number | null>(null);
   const [webglError, setWebglError] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
+  const [initErrorStack, setInitErrorStack] = useState<string | null>(null);
 
   const hitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lifestealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -373,17 +374,53 @@ export default function Game() {
     const mount = mountRef.current;
     if (!mount) return;
 
+    // Capture any uncaught error / rejected promise (async texture or
+    // resource loads, etc.) so the real cause can be read from the crash log.
+    const reportGlobal = (msg: string, stack: string | null | undefined) => {
+      try {
+        fetch('/api/crash-log', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: msg, stack }),
+        }).catch(() => {});
+      } catch {
+        /* ignore */
+      }
+    };
+    const onError = (e: ErrorEvent) =>
+      reportGlobal('GLOBAL: ' + e.message, e.error?.stack ?? null);
+    const onRejection = (e: PromiseRejectionEvent) =>
+      reportGlobal(
+        'UNHANDLED: ' + (e.reason instanceof Error ? e.reason.message : String(e.reason)),
+        e.reason instanceof Error ? e.reason.stack : null,
+      );
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+
     let world: ReturnType<typeof createArenaWorld>;
     try {
       world = createArenaWorld(mount);
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : String(err ?? 'unknown error');
+      const stack = err instanceof Error ? err.stack : null;
       // Surface the real failure instead of mislabeling every init error as "WebGL".
       console.error('[AimForge] createArenaWorld failed:', err);
+      // Best-effort: report the real error to the server so it can be read
+      // from the crash log (diagnostic for "không thể chạy webgl").
+      try {
+        fetch('/api/crash-log', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: msg, stack }),
+        }).catch(() => {});
+      } catch {
+        /* ignore */
+      }
       queueMicrotask(() => {
         setWebglError(true);
         setInitError(msg);
+        setInitErrorStack(stack ?? null);
       });
       return;
     }
@@ -434,8 +471,9 @@ export default function Game() {
     let fpsWindow = 0;
     let currentFps = 60;
     let currentTarget: TargetEnemyReadout | null = null;
-    let frame = 0;
+    let frame: number | null = 0;
     let disposed = false;
+    let renderFailed = false;
 
     // Active per-map mechanic state (updated each frame; read by shoot() & bot AI)
     let activeMec: MechanicState = {
@@ -1486,8 +1524,31 @@ export default function Game() {
     };
 
     function animate(timestamp?: number) {
-      if (disposed) return;
+      if (disposed || renderFailed) return;
       frame = requestAnimationFrame(animate);
+      try {
+        runAnimateFrame(timestamp);
+      } catch (err) {
+        // A throw inside the render loop would black-screen without ever
+        // triggering the init notice. Report the real cause once, then stop.
+        renderFailed = true;
+        const msg =
+          err instanceof Error ? err.message : String(err ?? 'unknown error');
+        const stack = err instanceof Error ? err.stack : null;
+        console.error('[AimForge] render frame failed:', err);
+        try {
+          fetch('/api/crash-log', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: 'RENDER: ' + msg, stack }),
+          }).catch(() => {});
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    function runAnimateFrame(timestamp?: number) {
       timer.update(timestamp);
       const rawDt = timer.getDelta();
       const dt = Math.min(rawDt, 0.05);
@@ -2159,7 +2220,7 @@ export default function Game() {
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(frame);
+      if (frame != null) cancelAnimationFrame(frame);
       gameRef.current = null;
       soundRef.current = null;
       document.removeEventListener('pointerlockchange', onLockChange);
@@ -2173,6 +2234,8 @@ export default function Game() {
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', onResize);
       document.removeEventListener('fullscreenchange', onFullscreen);
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
       if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
       timer.disconnect();
       timer.dispose();
@@ -2670,6 +2733,19 @@ export default function Game() {
                     <>
                       <br />
                       <span style={{ opacity: 0.8 }}>Lỗi chi tiết: {initError}</span>
+                      {initErrorStack && (
+                        <pre
+                          style={{
+                            whiteSpace: 'pre-wrap',
+                            wordBreak: 'break-word',
+                            fontSize: 11,
+                            marginTop: 6,
+                            opacity: 0.7,
+                          }}
+                        >
+                          {initErrorStack}
+                        </pre>
+                      )}
                     </>
                   )}
                 </div>
