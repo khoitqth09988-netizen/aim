@@ -211,6 +211,7 @@ export default function Game() {
   const [hurtAngleDeg, setHurtAngleDeg] = useState<number | null>(null);
   const [webglError, setWebglError] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
+  const [initErrorStack, setInitErrorStack] = useState<string | null>(null);
 
   const hitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lifestealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -419,6 +420,7 @@ export default function Game() {
       queueMicrotask(() => {
         setWebglError(true);
         setInitError(msg);
+        setInitErrorStack(stack ?? null);
       });
       return;
     }
@@ -2731,6 +2733,19 @@ export default function Game() {
                     <>
                       <br />
                       <span style={{ opacity: 0.8 }}>Lỗi chi tiết: {initError}</span>
+                      {initErrorStack && (
+                        <pre
+                          style={{
+                            whiteSpace: 'pre-wrap',
+                            wordBreak: 'break-word',
+                            fontSize: 11,
+                            marginTop: 6,
+                            opacity: 0.7,
+                          }}
+                        >
+                          {initErrorStack}
+                        </pre>
+                      )}
                     </>
                   )}
                 </div>
